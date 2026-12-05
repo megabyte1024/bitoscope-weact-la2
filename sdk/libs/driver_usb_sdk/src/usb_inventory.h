@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -72,5 +73,26 @@ std::vector<FoundUsbDevice> declaredDevices(std::span<const UsbDeviceRecord> rec
 
 std::expected<std::vector<FoundUsbDevice>, std::string> usbInventory(UsbBus& bus,
                                                                      std::span<const DeclaredUsbId> declared);
+
+class UsbStringMemory {
+ public:
+  void keepOnly(std::span<const UsbDeviceRecord> present);
+  std::expected<UsbStrings, std::string> read(const UsbDeviceRecord& record, const UsbStringReader& readStrings);
+
+ private:
+  struct Known {
+    uint8_t bus = 0;
+    uint8_t address = 0;
+    std::vector<uint8_t> ports;
+    UsbStrings strings;
+  };
+
+  std::mutex mutex_;
+  std::vector<Known> known_;
+};
+
+std::expected<std::vector<FoundUsbDevice>, std::string> usbInventory(UsbBus& bus,
+                                                                     std::span<const DeclaredUsbId> declared,
+                                                                     UsbStringMemory& memory);
 
 }

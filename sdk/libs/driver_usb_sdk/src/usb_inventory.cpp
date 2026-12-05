@@ -4,11 +4,16 @@
 
 #include "usb_inventory.h"
 
+#include <algorithm>
 #include <optional>
 
 namespace bitoscope::plugin_c_sdk {
 
 namespace {
+
+bool sameAppearance(const UsbDeviceRecord& record, uint8_t bus, uint8_t address, std::span<const uint8_t> ports) {
+  return record.bus == bus && record.address == address && std::ranges::equal(record.ports, ports);
+}
 
 bool namesStrings(const DeclaredUsbId& id) { return !id.manufacturer.empty() || !id.product.empty(); }
 
@@ -82,6 +87,45 @@ std::expected<std::vector<FoundUsbDevice>, std::string> usbInventory(UsbBus& bus
   if (!records) return std::unexpected(std::move(records.error()));
   return declaredDevices(*records, declared,
                          [&bus](const UsbDeviceRecord& record) { return bus.strings(record); });
+}
+
+void UsbStringMemory::keepOnly(std::span<const UsbDeviceRecord> present) {
+  std::lock_guard lock(mutex_);
+  std::erase_if(known_, [present](const Known& known) {
+    return std::ranges::none_of(present, [&known](const UsbDeviceRecord& record) {
+      return sameAppearance(record, known.bus, known.address, known.ports);
+    });
+  });
+}
+
+std::expected<UsbStrings, std::string> UsbStringMemory::read(const UsbDeviceRecord& record,
+                                                             const UsbStringReader& readStrings) {
+  const auto knownHere = [this, &record] {
+    return std::ranges::find_if(known_, [&record](const Known& known) {
+      return sameAppearance(record, known.bus, known.address, known.ports);
+    });
+  };
+  {
+    std::lock_guard lock(mutex_);
+    if (const auto known = knownHere(); known != known_.end()) return known->strings;
+  }
+  auto strings = readStrings(record);
+  if (strings) {
+    std::lock_guard lock(mutex_);
+    if (knownHere() == known_.end()) known_.push_back(Known{record.bus, record.address, record.ports, *strings});
+  }
+  return strings;
+}
+
+std::expected<std::vector<FoundUsbDevice>, std::string> usbInventory(UsbBus& bus,
+                                                                     std::span<const DeclaredUsbId> declared,
+                                                                     UsbStringMemory& memory) {
+  auto records = bus.enumerate();
+  if (!records) return std::unexpected(std::move(records.error()));
+  memory.keepOnly(*records);
+  return declaredDevices(*records, declared, [&bus, &memory](const UsbDeviceRecord& record) {
+    return memory.read(record, [&bus](const UsbDeviceRecord& asked) { return bus.strings(asked); });
+  });
 }
 
 }

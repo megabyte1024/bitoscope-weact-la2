@@ -165,6 +165,10 @@ typedef struct bitoscope_usb_stream {
    * transfer meanwhile, so use it only when your device holds its data back while the host does not read (a device
    * with a large buffer of its own). 0: a full ring fails the capture where it filled. */
   int wait_for_room;
+  /* IMPLEMENT: with deliver, for a device that sends fewer bytes than its samples take (packed data): the most bytes
+   * per second its link carries. The automatic transfer size is then about 1 ms of it, so a stream that packs
+   * well fills its first transfer soon. 0: sized from the sample rate. */
+  uint64_t link_bytes_per_second;
 } bitoscope_usb_stream;
 
 #define bitoscope_stream_usb(sink, stream) bitoscope_stream_usb_sized((sink), (stream), sizeof(*(stream)))

@@ -93,11 +93,11 @@ class UsbSource final : public DeviceSource {
       : declared_(declared.begin(), declared.end()), seams_(std::move(seams)) {
     auto bus = std::make_shared<SharedUsbBus>(seams_.bus);
     if (!seams_.devices) {
-      seams_.devices = [bus](std::span<const DeclaredUsbId> asked)
+      seams_.devices = [bus, memory = std::make_shared<UsbStringMemory>()](std::span<const DeclaredUsbId> asked)
           -> std::expected<std::vector<FoundUsbDevice>, std::string> {
         auto usb = bus->get();
         if (!usb) return std::unexpected(std::move(usb.error()));
-        return usbInventory(**usb, asked);
+        return usbInventory(**usb, asked, *memory);
       };
     }
     if (!seams_.check) {

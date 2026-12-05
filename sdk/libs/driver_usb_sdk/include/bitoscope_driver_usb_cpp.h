@@ -118,6 +118,9 @@ struct UsbStream {
   // IMPLEMENT: optional, as bitoscope_usb_deliver_fn: every endpoint byte in order; true: go on, false: capture over;
   // an error fails the capture with it as the reason.
   std::function<std::expected<bool, std::string>(std::span<const uint8_t> bytes)> deliver;
+  // IMPLEMENT: optional, as bitoscope_usb_stream.link_bytes_per_second: with deliver, your link's most bytes per
+  // second; automatic transfers then hold about 1 ms of it.
+  uint64_t linkBytesPerSecond = 0;
 };
 
 void streamUsb(Sink& sink, const UsbStream& stream);

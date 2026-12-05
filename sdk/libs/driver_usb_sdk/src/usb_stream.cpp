@@ -97,6 +97,9 @@ std::expected<Settings, std::string> settingsFor(bitoscope_sink* sink, const Sin
     return std::unexpected(
         std::string("deliver takes every byte as it comes: preroll_samples, convert and lag_limit_bytes stay 0"));
   }
+  if (stream.deliver == nullptr && stream.link_bytes_per_second != 0) {
+    return std::unexpected(std::string("link_bytes_per_second needs deliver"));
+  }
   const bool converts = stream.convert != nullptr;
   if (converts && (stream.unit_bytes == 0 || stream.unit_samples == 0)) {
     return std::unexpected(std::string("convert needs unit_bytes and unit_samples"));
@@ -143,8 +146,13 @@ std::expected<Settings, std::string> settingsFor(bitoscope_sink* sink, const Sin
     transferBytes = uint64_t{choice->transferKib} * kUsbTransferGranuleBytes;
   }
   s.transfers = transfers != 0 ? transfers : kDefaultUsbTransfers;
-  s.transferBytes = transferBytes != 0 ? static_cast<uint32_t>(transferBytes)
-                                       : defaultTransferBytes(facts.rateMilliHz, s.unitBytes, s.unitSamples);
+  if (transferBytes != 0) {
+    s.transferBytes = static_cast<uint32_t>(transferBytes);
+  } else if (stream.link_bytes_per_second != 0) {
+    s.transferBytes = linkTransferBytes(stream.link_bytes_per_second);
+  } else {
+    s.transferBytes = defaultTransferBytes(facts.rateMilliHz, s.unitBytes, s.unitSamples);
+  }
   if (facts.buffered || facts.silenceLimitMs == BITOSCOPE_NO_SILENCE_LIMIT) {
     s.silenceLimitMs.reset();
   } else if (facts.silenceLimitMs != 0) {
@@ -690,6 +698,7 @@ CppStream::CppStream(plugin::Sink& sink, const plugin::UsbStream& stream)
   c_.transfer_bytes = stream.transferBytes;
   c_.transfers = stream.transfers;
   c_.lag_limit_bytes = stream.lagLimitBytes;
+  c_.link_bytes_per_second = stream.linkBytesPerSecond;
   c_.convert = stream.convert ? &CppStream::convert : nullptr;
   c_.deliver = stream.deliver ? &CppStream::deliver : nullptr;
   c_.unit_bytes = stream.unitBytes;
@@ -821,6 +830,12 @@ uint32_t defaultTransferBytes(uint64_t rateMilliHz, uint64_t unitBytes, uint64_t
   if (rateMilliHz == 0 || unitSamples == 0) return kMaxDefaultTransferBytes;
   const uint64_t bytes = ceilDiv(saturatingMul(saturatingMul(rateMilliHz, unitBytes), kDefaultTransferFillMs),
                                  saturatingMul(unitSamples, 1'000'000));
+  const uint64_t rounded = saturatingMul(ceilDiv(bytes, kUsbTransferGranuleBytes), kUsbTransferGranuleBytes);
+  return static_cast<uint32_t>(std::clamp<uint64_t>(rounded, kUsbTransferGranuleBytes, kMaxDefaultTransferBytes));
+}
+
+uint32_t linkTransferBytes(uint64_t linkBytesPerSecond) {
+  const uint64_t bytes = ceilDiv(saturatingMul(linkBytesPerSecond, kLinkTransferFillMs), 1000);
   const uint64_t rounded = saturatingMul(ceilDiv(bytes, kUsbTransferGranuleBytes), kUsbTransferGranuleBytes);
   return static_cast<uint32_t>(std::clamp<uint64_t>(rounded, kUsbTransferGranuleBytes, kMaxDefaultTransferBytes));
 }
