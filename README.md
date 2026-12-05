@@ -18,17 +18,60 @@ continuously; when the host cannot keep up, it stops and the capture fails witho
 
 Tested over USB 2.0 High Speed on Linux. USB 3 and Windows are not tested yet.
 
-## Build
+## Prerequisites
 
-Needs CMake 3.30 or newer, a C++23 compiler and libusb 1.0 (`libusb-1.0-0-dev` and `pkg-config` on Linux). The first
-configure downloads Cap'n Proto.
+Linux and Windows.
 
+- CMake 3.30 or newer
+- A C++23 compiler: GCC 13 or newer on Linux, MSVC from Visual Studio 2022 or newer (or its Build Tools, with
+  the "Desktop development with C++" workload) on Windows
+- Git
+- libusb-1.0
+
+### Linux
+
+On Debian-based distributions:
+
+```sh
+sudo apt install build-essential cmake git pkg-config libusb-1.0-0-dev
+cmake --version
 ```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+
+If the `cmake` package is older than 3.30, install a newer one from https://cmake.org/download/.
+
+### Windows
+
+libusb from vcpkg, installed into `C:\vcpkg` (the same in Command Prompt and PowerShell):
+
+```bat
+git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+C:\vcpkg\bootstrap-vcpkg.bat
+C:\vcpkg\vcpkg install libusb:x64-windows
 ```
 
-The driver is `build/drivers/weact_la2`. Copy it into the `drivers` folder beside `bitoscope_cli` and `bitoscope_gui`,
+## How to compile
+
+### Linux
+
+```sh
+git clone https://github.com/megabyte1024/bitoscope-weact-la2.git
+cd bitoscope-weact-la2
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel $(cmake -P cmake/BitoscopeBuildJobs.cmake)
+```
+
+### Windows
+
+Command Prompt or PowerShell:
+
+```bat
+git clone https://github.com/megabyte1024/bitoscope-weact-la2.git
+cd bitoscope-weact-la2
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DCMAKE_CONFIGURATION_TYPES=Release
+cmake --build build --config Release
+```
+
+The driver is `build/drivers/weact_la2` (`build\drivers\Release\weact_la2.exe` on Windows). Copy it into the `drivers` folder beside `bitoscope_cli` and `bitoscope_gui`,
 or pass the folder:
 
 ```
