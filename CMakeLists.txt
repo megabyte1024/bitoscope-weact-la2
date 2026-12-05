@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.30...4.4)
 
-project(bitoscope_weact_la2 VERSION 0.1.0 LANGUAGES C CXX)
+project(bitoscope_weact_la2 VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

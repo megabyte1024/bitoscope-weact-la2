@@ -253,7 +253,7 @@ std::vector<bitoscope::plugin::UsbId> usbIds() {
 bitoscope::plugin::DriverDescription driverDescription() {
   bitoscope::plugin::DriverDescription description;
   description.displayName = "WeAct Studio Logic Analyzer V2";
-  description.version = "0.1.0";
+  description.version = "0.5.0";
   description.transport = bitoscope::plugin::Transport::usb;
   description.finder = bitoscope::plugin::usbFinder(usbIds());
   description.identify = identify;
