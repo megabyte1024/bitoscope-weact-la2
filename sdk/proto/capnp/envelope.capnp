@@ -31,6 +31,7 @@ enum UnavailableReason {
   noPermission @2;
   firmwareLoading @3;
   other @4;
+  noAnswerYet @5;
 }
 
 struct DeviceInfo {
@@ -103,8 +104,7 @@ enum LogLevel {
 struct LogEvent {
   level @0 :LogLevel;
   message @1 :Text;
-  timestampNs @2 :Int64;
-  source @3 :Text;
+  source @2 :Text;
 }
 
 struct DeviceList {
@@ -129,7 +129,6 @@ struct WatchFailed {
 
 struct Refusal {
   message @0 :Text;
-  unknownMember @1 :UInt16;
 }
 
 struct ListAgain {}

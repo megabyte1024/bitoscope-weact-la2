@@ -6,6 +6,9 @@
 
 #include <bit>
 #include <cstring>
+#include <format>
+
+#include "numbers_as_text.h"
 
 namespace bitoscope::plugin_c_sdk {
 
@@ -16,10 +19,12 @@ std::string maskText(uint32_t mask) {
     out.insert(out.begin(), kDigits[mask & 0xF]);
     mask >>= 4;
   } while (mask != 0);
-  return "0x" + out;
+  return std::format("0x{}", out);
 }
 
-std::string bytesText(uint64_t bytes) { return std::to_string(bytes) + (bytes == 1 ? " byte" : " bytes"); }
+std::string bytesText(uint64_t bytes) {
+  return std::format("{}{}", display_text::withThousands(bytes), bytes == 1 ? " byte" : " bytes");
+}
 
 namespace {
 
@@ -148,24 +153,23 @@ void gatherRoundsOfAnyStride(const uint8_t* in, uint64_t rounds, uint32_t stride
 
 std::expected<void, std::string> checkDeviceBytes(const bitoscope_device_bytes& bytes, uint32_t device_channels) {
   if (device_channels == 0 || device_channels > kMaskBits) {
-    return std::unexpected("device has " + std::to_string(device_channels) +
-                           " channels; logic analyzer has 1 to 32 channels");
+    return std::unexpected(std::format("device has {} channels; logic analyzer has 1 to 32 channels", device_channels));
   }
   if (bytes.layout != BITOSCOPE_SAMPLE_MAJOR && bytes.layout != BITOSCOPE_CHANNEL_MAJOR) {
-    return std::unexpected("layout " + std::to_string(bytes.layout) +
-                           " is neither BITOSCOPE_SAMPLE_MAJOR nor BITOSCOPE_CHANNEL_MAJOR");
+    return std::unexpected(std::format("layout {} is neither BITOSCOPE_SAMPLE_MAJOR nor BITOSCOPE_CHANNEL_MAJOR",
+                                       bytes.layout));
   }
   const uint32_t every = everyChannel(device_channels);
   if ((bytes.channel_mask & ~every) != 0) {
-    return std::unexpected("bytes carry channel " + std::to_string(31 - std::countl_zero(bytes.channel_mask)) +
-                           ", but logic analyzer has channels 0 to " + std::to_string(device_channels - 1));
+    return std::unexpected(std::format("bytes carry channel {}, but logic analyzer has channels 0 to {}",
+                                       31 - std::countl_zero(bytes.channel_mask), device_channels - 1));
   }
   const bool channel_major = bytes.layout == BITOSCOPE_CHANNEL_MAJOR;
   const uint32_t carried = carriedMaskOf(bytes, device_channels);
   const uint32_t minimal = minimalStride(channel_major, carried);
   if (bytes.stride_bytes != 0 && bytes.stride_bytes < minimal) {
-    return std::unexpected("stride of " + bytesText(bytes.stride_bytes) + " is less than " + bytesText(minimal) +
-                           " that " + std::to_string(std::popcount(carried)) + " channels take");
+    return std::unexpected(std::format("stride of {} is less than {} that {} channels take",
+                                       bytesText(bytes.stride_bytes), bytesText(minimal), std::popcount(carried)));
   }
   return {};
 }
@@ -177,8 +181,8 @@ std::expected<DeviceByteCompactor, std::string> DeviceByteCompactor::create(cons
   if (capture_mask == 0) return std::unexpected(std::string("capture selects no channel"));
   const uint32_t carried = carriedMaskOf(bytes, device_channels);
   if (const uint32_t missing = capture_mask & ~carried; missing != 0) {
-    return std::unexpected("capture selects channel " + std::to_string(std::countr_zero(missing)) +
-                           ", which bytes do not carry (they carry " + maskText(carried) + ")");
+    return std::unexpected(std::format("capture selects channel {}, which bytes do not carry (they carry {})",
+                                       std::countr_zero(missing), maskText(carried)));
   }
   DeviceByteCompactor c;
   c.channel_major_ = bytes.layout == BITOSCOPE_CHANNEL_MAJOR;

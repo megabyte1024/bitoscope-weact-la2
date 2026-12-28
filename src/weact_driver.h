@@ -5,6 +5,8 @@
 #ifndef WEACT_DRIVER_H
 #define WEACT_DRIVER_H
 
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "bitoscope_driver_cpp.h"
@@ -13,7 +15,13 @@
 
 namespace weact {
 
+enum class Firmware { weact, open };
+
+std::optional<Firmware> firmwareOf(std::string_view usbManufacturer, std::string_view usbProduct);
+
 bitoscope::plugin::LogicAnalyzerInfo analyzerInfo(Link link);
+
+bitoscope::plugin::LogicAnalyzerInfo openFirmwareAnalyzerInfo(Link link);
 
 std::vector<bitoscope::plugin::UsbId> usbIds();
 

@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <format>
 #include <new>
 
 #include <capnp/message.h>
@@ -115,11 +116,11 @@ auto guarded(const Build& build) -> std::expected<decltype(build()), std::string
   try {
     return build();
   } catch (const kj::Exception& e) {
-    return std::unexpected(std::string("message could not be built: ") + e.getDescription().cStr());
+    return std::unexpected(std::format("message could not be built: {}", e.getDescription().cStr()));
   } catch (const std::bad_alloc&) {
     return std::unexpected(std::string("out of memory while building message"));
   } catch (const std::exception& e) {
-    return std::unexpected(std::string("message could not be built: ") + e.what());
+    return std::unexpected(std::format("message could not be built: {}", e.what()));
   } catch (...) {
     return std::unexpected(std::string("message could not be built (unknown exception)"));
   }
@@ -132,7 +133,7 @@ std::optional<DecodeError> readMessage(std::span<const uint8_t> bytes, const Mes
   if (bytes.empty()) return DecodeError{DecodeErrorKind::empty, "message is empty", {}, 0};
   if (bytes.size() % kWord != 0) {
     return DecodeError{DecodeErrorKind::notWholeWords,
-                       "message of " + std::to_string(bytes.size()) + " bytes is not whole number of 8-byte words",
+                       std::format("message of {} bytes is not whole number of 8-byte words", bytes.size()),
                        {},
                        0};
   }
@@ -151,17 +152,17 @@ std::optional<DecodeError> readMessage(std::span<const uint8_t> bytes, const Mes
     if (reader.getEnd() != aligned.end()) {
       const auto used = static_cast<std::size_t>(reader.getEnd() - aligned.begin());
       return DecodeError{DecodeErrorKind::trailingBytes,
-                         std::to_string((words - used) * kWord) + " bytes after end of message", {}, 0};
+                         std::format("{} bytes after end of message", (words - used) * kWord), {}, 0};
     }
     // WHY: Every access to the message must happen inside read, inside this try:
     // Cap'n Proto validates on access.
     return read(reader);
   } catch (const kj::Exception& e) {
-    return malformed(std::string("malformed message: ") + e.getDescription().cStr());
+    return malformed(std::format("malformed message: {}", e.getDescription().cStr()));
   } catch (const std::bad_alloc&) {
     return malformed("out of memory while decoding message");
   } catch (const std::exception& e) {
-    return malformed(std::string("message could not be decoded: ") + e.what());
+    return malformed(std::format("message could not be decoded: {}", e.what()));
   } catch (...) {
     return malformed("message could not be decoded (unknown exception)");
   }

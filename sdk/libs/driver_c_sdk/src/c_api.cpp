@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
+#include <format>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,9 +21,11 @@
 #include "generic_facet.h"
 #include "facet_properties.h"
 #include "frame_output.h"
+#include "host_end.h"
 #include "ipc_la_acquisition.h"
 #include "ipc_signal_generator.h"
 #include "la_runtime.h"
+#include "numbers_as_text.h"
 #include "plugin_model.h"
 #include "private_stdio.h"
 #include "signal_generator_facet.h"
@@ -67,7 +70,7 @@ T copiedFromPossiblyShorterStruct(const T* from, size_t size) {
   return out;
 }
 
-std::string aboutDevice(const char* id) { return "device \"" + std::string(id != nullptr ? id : "") + "\""; }
+std::string aboutDevice(const char* id) { return std::format("device \"{}\"", id != nullptr ? id : ""); }
 
 bool hasFacet(const bitoscope_device& device, const std::string& name, uint32_t major, uint32_t protocolMajor) {
   return std::any_of(device.facets.begin(), device.facets.end(), [&](const sdk::FacetRegistration& r) {
@@ -80,17 +83,17 @@ std::expected<std::vector<uint64_t>, std::string> rateCeilings(const bitoscope_l
   if (la.num_rate_ceilings == 0) return std::vector<uint64_t>{};
   if (la.rate_ceilings_milli_hz == nullptr) return std::unexpected(std::string("rate ceilings missing"));
   if (la.num_rate_ceilings != la.num_channels) {
-    return std::unexpected(std::to_string(la.num_rate_ceilings) + " rate ceilings for " +
-                           std::to_string(la.num_channels) + " channels; give exactly one per number of channels (1 to " +
-                           std::to_string(la.num_channels) + "), or none");
+    return std::unexpected(std::format("{} rate ceilings for {} channels; give exactly one per number of channels (1 "
+                                       "to {}), or none", la.num_rate_ceilings, la.num_channels, la.num_channels));
   }
   const uint64_t lowest = *std::min_element(rates.begin(), rates.end());
   std::vector<uint64_t> out(la.rate_ceilings_milli_hz, la.rate_ceilings_milli_hz + la.num_rate_ceilings);
   for (size_t i = 0; i < out.size(); ++i) {
     if (out[i] < lowest) {
-      return std::unexpected("rate ceiling for " + std::to_string(i + 1) + " channels, " + std::to_string(out[i]) +
-                             " mHz, is below lowest rate, " + std::to_string(lowest) + " mHz: " +
-                             std::to_string(i + 1) + " channels would have no rate");
+      using bitoscope::display_text::formatFrequency;
+      return std::unexpected(std::format("rate ceiling for {} channels, {}, is below lowest rate, {}: {} channels would have "
+                                         "no rate",
+                                         i + 1, formatFrequency(out[i]), formatFrequency(lowest), i + 1));
     }
   }
   return out;
@@ -112,16 +115,16 @@ std::expected<std::vector<ipc::la::ChannelPreset>, std::string> channelPresets(c
   for (size_t i = 0; i < la.num_channel_presets; ++i) {
     const bitoscope_channel_preset& p = la.channel_presets[i];
     if (p.channel >= la.num_channels) {
-      return std::unexpected("channel preset for channel " + std::to_string(p.channel) +
-                             ", but this logic analyzer has channels 0 to " + std::to_string(la.num_channels - 1));
+      return std::unexpected(std::format("channel preset for channel {}, but this logic analyzer has channels 0 to {}",
+                                         p.channel, la.num_channels - 1));
     }
     if (std::any_of(out.begin(), out.end(), [&](const ipc::la::ChannelPreset& o) { return o.channel == p.channel; })) {
-      return std::unexpected("channel " + std::to_string(p.channel) + " has two channel presets");
+      return std::unexpected(std::format("channel {} has two channel presets", p.channel));
     }
     ipc::la::ChannelPreset preset{p.channel, p.name != nullptr ? p.name : "", p.color_id != nullptr ? p.color_id : ""};
     if (!preset.colorId.empty() && !isColorId(preset.colorId)) {
-      return std::unexpected("channel " + std::to_string(p.channel) + "'s preset color \"" + preset.colorId +
-                             "\" is not one of \"color-1\" to \"color-32\"");
+      return std::unexpected(std::format("channel {}'s preset color \"{}\" is not one of \"color-1\" to \"color-32\"",
+                                         p.channel, preset.colorId));
     }
     out.push_back(std::move(preset));
   }
@@ -134,27 +137,29 @@ int sdk::addOwnFacet(bitoscope_device* device, const bitoscope_facet& f, bool co
                      bitoscope_reply* reply) {
   try {
     if (device == nullptr) return BITOSCOPE_ERROR;
-    const std::string where = "bitoscope_add_facet (device \"" + device->id + "\"): ";
+    const std::string where = std::format("bitoscope_add_facet (device \"{}\"): ", device->id);
     if (device->facetsFixed) return refused(reply, where + kFacetsAreIdentifys);
-    if (empty(f.name)) return refused(reply, where + "facet needs name");
+    if (empty(f.name)) return refused(reply, std::format("{}facet needs name", where));
     if (commandRequired && f.command == nullptr) {
-      return refused(reply, where + "facet \"" + f.name + "\" has no command function");
+      return refused(reply, std::format("{}facet \"{}\" has no command function", where, f.name));
     }
     const uint32_t major = f.version_major == 0 ? 1 : f.version_major;
     if (hasFacet(*device, f.name, major, f.protocol_major)) {
-      return refused(reply, where + "facet \"" + f.name + "\" major " + std::to_string(major) +
-                     (f.protocol_major != 0 ? " for protocol major " + std::to_string(f.protocol_major) : std::string()) +
-                     " is registered already");
+      return refused(reply, std::format(
+          "{}facet \"{}\" major {}{} is registered already", where, f.name, major,
+          f.protocol_major != 0 ? std::format(" for protocol major {}", f.protocol_major) : std::string()));
     }
-    if (f.num_capabilities > 0 && f.capabilities == nullptr) return refused(reply, where + "capabilities missing");
-    if (f.info_size > 0 && f.info == nullptr) return refused(reply, where + "info missing");
+    if (f.num_capabilities > 0 && f.capabilities == nullptr) {
+      return refused(reply, std::format("{}capabilities missing", where));
+    }
+    if (f.info_size > 0 && f.info == nullptr) return refused(reply, std::format("{}info missing", where));
     sdk::FacetRegistration registration;
     registration.name = f.name;
     registration.major = major;
     registration.minor = f.version_minor;
     registration.protocolMajor = f.protocol_major;
     for (size_t i = 0; i < f.num_capabilities; ++i) {
-      if (empty(f.capabilities[i])) return refused(reply, where + "capability needs name");
+      if (empty(f.capabilities[i])) return refused(reply, std::format("{}capability needs name", where));
       registration.capabilities.emplace_back(f.capabilities[i]);
     }
     auto tree = sdk::propertyTreeOf(f.properties, f.num_properties);
@@ -180,7 +185,7 @@ std::expected<void, std::string> addFoundDevice(bitoscope_found_devices& found, 
   if (empty(id)) return std::unexpected(std::string("device needs id (host picks device by it)"));
   const std::string named = id;
   if (std::any_of(found.devices.begin(), found.devices.end(), [&](const SourceDevice& d) { return d.id == named; })) {
-    return std::unexpected("id \"" + named + "\" is found already");
+    return std::unexpected(std::format("id \"{}\" is found already", named));
   }
   SourceDevice located;
   located.id = named;
@@ -191,7 +196,7 @@ std::expected<void, std::string> addFoundDevice(bitoscope_found_devices& found, 
 }
 
 int foundDeviceAnswer(std::string_view function, const std::expected<void, std::string>& added) {
-  if (!added) return refused(nullptr, std::string(function) + ": " + added.error());
+  if (!added) return refused(nullptr, std::format("{}: {}", function, added.error()));
   return BITOSCOPE_OK;
 }
 
@@ -214,7 +219,9 @@ int bitoscope_run_driver_sized(int argc, char** argv, const bitoscope_driver* dr
       std::fprintf(stderr, "bitoscope driver: cannot take stdin and stdout for host: %s\n", stdio.error().c_str());
       return sdk::kExitFailed;
     }
-    return sdk::runDriver(args, *stdio->in, *stdio->out, described);
+    sdk::DriverRunOptions options;
+    options.endProcess = &sdk::endThisProcessWith;
+    return sdk::runDriver(args, *stdio->in, *stdio->out, described, options);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "bitoscope driver: %s\n", e.what());
     return sdk::kExitFailed;
@@ -252,7 +259,7 @@ int bitoscope_add_serial_device(bitoscope_found_devices* found, const char* id,
     if (found == nullptr) return BITOSCOPE_ERROR;
     if (location == nullptr || empty(location->port)) {
       return sdk::foundDeviceAnswer("bitoscope_add_serial_device",
-                                    std::unexpected(aboutDevice(id) + " gives no serial port name"));
+                                    std::unexpected(std::format("{} gives no serial port name", aboutDevice(id))));
     }
     return sdk::foundDeviceAnswer(
         "bitoscope_add_serial_device",
@@ -268,7 +275,7 @@ int bitoscope_add_network_device(bitoscope_found_devices* found, const char* id,
     if (found == nullptr) return BITOSCOPE_ERROR;
     if (location == nullptr || empty(location->address)) {
       return sdk::foundDeviceAnswer("bitoscope_add_network_device",
-                                    std::unexpected(aboutDevice(id) + " gives no network address"));
+                                    std::unexpected(std::format("{} gives no network address", aboutDevice(id))));
     }
     const plugin::NetworkLocation network{location->address, location->port};
     return sdk::foundDeviceAnswer("bitoscope_add_network_device",
@@ -309,7 +316,7 @@ int bitoscope_report_progress(bitoscope_progress* progress, int code, const char
   try {
     if (progress == nullptr) return BITOSCOPE_ERROR;
     auto reported = sdk::reportProgress(*progress, code, detail != nullptr ? detail : "");
-    if (!reported) return refused(nullptr, "bitoscope_report_progress: " + reported.error());
+    if (!reported) return refused(nullptr, std::format("bitoscope_report_progress: {}", reported.error()));
     return BITOSCOPE_OK;
   } catch (...) {
     return BITOSCOPE_ERROR;
@@ -341,18 +348,20 @@ int bitoscope_add_logic_analyzer_sized(bitoscope_device* device, const bitoscope
   try {
     if (device == nullptr || analyzer == nullptr) return BITOSCOPE_ERROR;
     const bitoscope_logic_analyzer la = copiedFromPossiblyShorterStruct(analyzer, analyzer_size);
-    const std::string where = "bitoscope_add_logic_analyzer (device \"" + device->id + "\"): ";
+    const std::string where = std::format("bitoscope_add_logic_analyzer (device \"{}\"): ", device->id);
     if (device->facetsFixed) return refused(reply, where + kFacetsAreIdentifys);
-    if (la.capture == nullptr) return refused(reply, where + "no capture function");
+    if (la.capture == nullptr) return refused(reply, std::format("{}no capture function", where));
     if (la.num_channels == 0 || la.num_channels > kChannelMaskBits) {
-      return refused(reply, where + std::to_string(la.num_channels) + " channels; logic analyzer has 1 to 32");
+      return refused(reply, std::format("{}{} channels; logic analyzer has 1 to 32", where, la.num_channels));
     }
-    if (la.num_sample_rates == 0 || la.sample_rates_milli_hz == nullptr) return refused(reply, where + "no sample rate");
+    if (la.num_sample_rates == 0 || la.sample_rates_milli_hz == nullptr) {
+      return refused(reply, std::format("{}no sample rate", where));
+    }
     if (auto checked = sdk::checkDeviceBytes(la.device_bytes, la.num_channels); !checked) {
       return refused(reply, where + checked.error());
     }
     if (hasFacet(*device, sdk::kLaFacetName, sdk::kLaFacetMajor, 0)) {
-      return refused(reply, where + "device has logic analyzer already");
+      return refused(reply, std::format("{}device has logic analyzer already", where));
     }
     sdk::LogicAnalyzerRegistration registration;
     registration.numChannels = la.num_channels;
@@ -382,7 +391,7 @@ int bitoscope_add_logic_analyzer_sized(bitoscope_device* device, const bitoscope
             : rates.front();
     described.channelPresets = std::move(*presets);
     auto info = ipc::la::encodeInfo(described);
-    if (!info) return refused(reply, where + "its description could not be encoded: " + info.error());
+    if (!info) return refused(reply, std::format("{}its description could not be encoded: {}", where, info.error()));
     device->facets.push_back(sdk::FacetRegistration{
         sdk::kLaFacetName, sdk::kLaFacetMajor, sdk::kLaFacetMinor, 0, {}, std::move(*info),
         [registration = std::move(registration), device](const std::vector<ipc::props::PropertyValue>& values) {
@@ -402,27 +411,30 @@ int bitoscope_add_signal_generator_sized(bitoscope_device* device, const bitosco
   try {
     if (device == nullptr || generator == nullptr) return BITOSCOPE_ERROR;
     const bitoscope_signal_generator g = copiedFromPossiblyShorterStruct(generator, generator_size);
-    const std::string where = "bitoscope_add_signal_generator (device \"" + device->id + "\"): ";
+    const std::string where = std::format("bitoscope_add_signal_generator (device \"{}\"): ", device->id);
     if (device->facetsFixed) return refused(reply, where + kFacetsAreIdentifys);
-    if (g.start == nullptr) return refused(reply, where + "no start function");
-    if (g.stop == nullptr) return refused(reply, where + "no stop function");
-    if (g.configure == nullptr) return refused(reply, where + "no configure function");
+    if (g.start == nullptr) return refused(reply, std::format("{}no start function", where));
+    if (g.stop == nullptr) return refused(reply, std::format("{}no stop function", where));
+    if (g.configure == nullptr) return refused(reply, std::format("{}no configure function", where));
     if (g.num_channels == 0 || g.num_channels > kChannelMaskBits) {
-      return refused(reply, where + std::to_string(g.num_channels) + " outputs; signal generator has 1 to 32");
+      return refused(reply, std::format("{}{} outputs; signal generator has 1 to 32", where, g.num_channels));
     }
-    if (g.num_waveforms > 0 && g.waveforms == nullptr) return refused(reply, where + "waveform names missing");
+    if (g.num_waveforms > 0 && g.waveforms == nullptr) {
+      return refused(reply, std::format("{}waveform names missing", where));
+    }
     ipc::siggen::SignalGeneratorInfo described{g.num_channels, {}, g.min_frequency_milli_hz, g.max_frequency_milli_hz,
                                                g.supports_synchronized_start != 0};
     for (size_t i = 0; i < g.num_waveforms; ++i) {
-      if (empty(g.waveforms[i])) return refused(reply, where + "waveform needs name");
+      if (empty(g.waveforms[i])) return refused(reply, std::format("{}waveform needs name", where));
       described.supportedWaveforms.emplace_back(g.waveforms[i]);
     }
     const std::string name(ipc::siggen::kFacetName);
-    if (hasFacet(*device, name, 1, 0)) return refused(reply, where + "device has signal generator already");
+    if (hasFacet(*device, name, 1, 0)) return refused(reply, std::format("{}device has signal generator already",
+                                                                         where));
     auto tree = sdk::propertyTreeOf(g.properties, g.num_properties);
     if (!tree) return refused(reply, where + tree.error());
     auto info = ipc::siggen::encodeInfo(described);
-    if (!info) return refused(reply, where + "its description could not be encoded: " + info.error());
+    if (!info) return refused(reply, std::format("{}its description could not be encoded: {}", where, info.error()));
     const sdk::SignalGeneratorRegistration registration{g.start, g.stop, g.configure, nullptr, g.apply_properties};
     device->facets.push_back(sdk::FacetRegistration{
         name, 1, 0, 0, {}, std::move(*info), [registration, device](const std::vector<ipc::props::PropertyValue>&) {
@@ -529,7 +541,7 @@ void bitoscope_device_gone(bitoscope_sink* sink, const char* reason) {
     const std::string why = reason != nullptr && reason[0] != '\0' ? reason : "device is gone";
     // WHY: Tell the host the device is gone BEFORE the ring fails, so a host reading the ring does not retry a start.
     if (auto sent = sdk::sendDeviceLost(why); !sent) {
-      sdk::logLine(ipc::LogLevel::warning, "host could not be told that device is gone: " + sent.error());
+      sdk::logLine(ipc::LogLevel::warning, std::format("host could not be told that device is gone: {}", sent.error()));
     }
     if (sink != nullptr) bitoscope_fail_capture(sink, why.c_str());
   } catch (...) {
@@ -541,7 +553,7 @@ int bitoscope_send_event(const char* facet, const void* payload, size_t payload_
     if (empty(facet) || (payload == nullptr && payload_size > 0)) return BITOSCOPE_ERROR;
     const auto* bytes = static_cast<const uint8_t*>(payload);
     auto sent = sdk::sendFacetEvent(facet, ipc::Bytes(bytes, bytes + payload_size));
-    if (!sent) return refused(nullptr, std::string("bitoscope_send_event (") + facet + "): " + sent.error());
+    if (!sent) return refused(nullptr, std::format("bitoscope_send_event ({}): {}", facet, sent.error()));
     return BITOSCOPE_OK;
   } catch (...) {
     return BITOSCOPE_ERROR;

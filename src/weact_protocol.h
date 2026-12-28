@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace weact {
@@ -31,6 +32,8 @@ constexpr uint8_t kSampleEndpoint = 0x82;
 constexpr size_t kReplyBytes = 32;
 
 enum class Link { highSpeed, superSpeed };
+
+std::string_view linkText(Link link);
 
 enum class SampleWidth { eightChannels, sixteenChannels };
 
@@ -54,6 +57,8 @@ SampleWidth widthFor(uint32_t channelMask);
 uint32_t bytesPerSample(SampleWidth width);
 
 uint32_t channelsOf(SampleWidth width);
+
+std::string slowerCaptureAdvice(SampleWidth width);
 
 std::vector<uint64_t> ratesFor(Link link, SampleWidth width);
 

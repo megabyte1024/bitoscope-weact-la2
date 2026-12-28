@@ -1,22 +1,39 @@
 # WeAct Studio Logic Analyzer V2 driver for bitoscope
 
-Driver for the WeAct Studio Logic Analyzer V2 (CH32H417, 16 channels) running its vendor's logic analyzer firmware
-(slot 0, version 0.2), for use with the bitoscope host.
+Driver for the WeAct Studio Logic Analyzer V2 (CH32H417, 16 channels), for use with the bitoscope host.
+
+## Supported firmware
+
+The driver works with both firmwares of the analyzer and recognizes the one that runs by itself:
+
+| Firmware | Name in bitoscope | USB | Fastest rate, D0-D7 only | Fastest rate, any of D8-D15 |
+|---|---|---|---|---|
+| WeAct logic analyzer, version 0.2 | WeAct Studio Logic Analyzer V2 | 3 and 2.0 | 200 MHz | 200 MHz |
+| [Open source firmware](https://github.com/megabyte1024/weact-la2-firmware) | WeAct Studio Logic Analyzer V2 (open firmware) | 3 and 2.0 | 400 MHz | 200 MHz |
+
+After you switch to the other slot, the analyzer appears again under its other name.
 
 ## Sample rates
 
-| Link | 1-8 channels (D0-D7) | 9-16 channels, or any of D8-D15 |
+| Firmware and link | 1-8 channels (D0-D7) | 9-16 channels, or any of D8-D15 |
 |---|---|---|
-| USB 2.0 High Speed | 40, 30, 20, 16, 12, 8, 6, 4 MHz | 20, 16, 12, 8, 6, 4 MHz |
-| USB 3 SuperSpeed | 4 to 200 MHz, 25 steps | 4 to 200 MHz, 25 steps |
+| WeAct firmware, USB 2.0 High Speed | 40, 30, 20, 16, 12, 8, 6, 4 MHz | 20, 16, 12, 8, 6, 4 MHz |
+| WeAct firmware, USB 3 SuperSpeed | 4 to 200 MHz, 25 steps | 4 to 200 MHz, 25 steps |
+| Open source firmware, USB 2.0 High Speed | 40, 25, 20, 10, 8 MHz | 20, 10, 8 MHz |
+| Open source firmware, USB 3 SuperSpeed | 8 to 400 MHz, 24 steps | 8 to 200 MHz, 16 steps |
 
 A capture that uses only D0-D7 takes one byte a sample; any channel above D7 makes it two.
+
+With WeAct firmware, 200 MHz with a channel above D7 may stop after some 35 ms with "analyzer memory filled up, samples
+were not sent fast enough": the firmware pauses after every 16 KiB it sends, which left about 393 of the needed 400 MB/s
+on the computer tested here. Use 187.5 MHz, only D0-D7, or the open source firmware there.
 
 Setting `input_level` is the logic level of the signals under test, 1.0 to 3.3 V in 0.1 V steps (default 3.3 V);
 the analyzer's high/low threshold follows it (`-c samplerate=20m:input_level=1.8`). The analyzer streams
 continuously; when the host cannot keep up, it stops and the capture fails without saving anything.
 
-Tested over USB 2.0 High Speed on Linux. USB 3 and Windows are not tested yet.
+Tested on Linux: both firmwares over USB 2.0 High Speed and USB 3 SuperSpeed.
+Windows is not tested yet.
 
 ## Prerequisites
 

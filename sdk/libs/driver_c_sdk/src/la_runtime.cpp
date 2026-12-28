@@ -22,12 +22,13 @@
 #include <utility>
 #include <vector>
 
-#include "device_properties.h"
 #include "device_bytes.h"
 #include "display_text.h"
 #include "generic_facet.h"
 #include "facet_properties.h"
 #include "frame_output.h"
+#include "host_end.h"
+#include "numbers_as_text.h"
 #include "sink_facts.h"
 
 using bitoscope::plugin_ring::CaptureRing;
@@ -69,6 +70,8 @@ struct bitoscope_sink {
 
 namespace bitoscope::plugin_c_sdk {
 
+using display_text::withThousands;
+
 namespace {
 
 int over(bitoscope_sink& sink) {
@@ -79,21 +82,21 @@ int over(bitoscope_sink& sink) {
 // WHY: The ring turns non-ASCII into '?', so the message goes through asciiText().
 int failDelivery(bitoscope_sink& sink, std::string message, bool markRing) {
   if (markRing) (void)sink.ring->failCapture(sink.captureId, sink.next, 0, display_text::asciiText(message));
-  logLine(ipc::LogLevel::error, "capture failed: " + message);
+  logLine(ipc::LogLevel::error, std::format("capture failed: {}", message));
   sink.failure = std::move(message);
   return over(sink);
 }
 
 bool refusedInStart(const bitoscope_sink& sink, const char* what) {
   if (!sink.starting) return false;
-  logLine(ipc::LogLevel::error, std::string(what) + " in prepare function: samples are written by capture function");
+  logLine(ipc::LogLevel::error, std::format("{} in prepare function: samples are written by capture function", what));
   return true;
 }
 
 int failStalled(bitoscope_sink& sink) {
   return failDelivery(sink,
-                      "device stalled: no sample in " + std::to_string(sink.silenceLimitMs) + " ms after " +
-                          std::to_string(sink.next) + " samples",
+                      std::format("device stalled: no sample in {} ms after {} samples",
+                                  withThousands(sink.silenceLimitMs), withThousands(sink.next)),
                       true);
 }
 
@@ -188,8 +191,8 @@ int write(bitoscope_sink* sink, const void* samples, uint64_t count, bool wait) 
       try {
         sink->scratch.resize(static_cast<size_t>(total));
       } catch (const std::bad_alloc&) {
-        return failDelivery(*sink, "out of memory for " + std::to_string(total) + " bytes of " +
-                                       std::to_string(take) + " captured samples", true);
+        return failDelivery(*sink, std::format("out of memory for {} bytes of {} captured samples",
+                                               withThousands(total), withThousands(take)), true);
       }
       compactInto(*sink, bytes, take, sink->scratch.data());
       bytes = sink->scratch.data();
@@ -256,9 +259,9 @@ void* beginSamples(bitoscope_sink* sink, uint64_t max_samples, bool wait, Room r
   const uint64_t most = samplesPerChunk(*sink, room);
   if (max_samples == 0 || max_samples > most) {
     (void)failDelivery(*sink,
-                       "bitoscope_begin_samples() asked for room for " + std::to_string(max_samples) +
-                           " samples; one chunk holds 1 to " + std::to_string(most) +
-                           " (bitoscope_max_chunk_samples())", true);
+                       std::format("bitoscope_begin_samples() asked for room for {} samples; one chunk holds 1 to {} "
+                                   "(bitoscope_max_chunk_samples())", withThousands(max_samples),
+                                   withThousands(most)), true);
     return nullptr;
   }
   const uint64_t bytes = room == Room::deviceBytes ? driverBytesFor(*sink, max_samples) : bytesFor(*sink, max_samples);
@@ -283,8 +286,8 @@ int commitSamples(bitoscope_sink* sink, uint64_t num_samples, Room room) {
   sink->begunSamples.reset();
   if (num_samples > begun) {
     return failDelivery(*sink,
-                        "bitoscope_commit_samples() of " + std::to_string(num_samples) + " samples, but room for " +
-                            std::to_string(begun) + " was begun", true);
+                        std::format("bitoscope_commit_samples() of {} samples, but room for {} was begun",
+                                    withThousands(num_samples), withThousands(begun)), true);
   }
   // WHY: A chunk begun before STOP is still delivered; only the samples up to the limit count.
   const uint64_t take = withinLimit(*sink, num_samples);
@@ -297,16 +300,9 @@ int commitSamples(bitoscope_sink* sink, uint64_t num_samples, Room room) {
 
 namespace {
 
-std::string rateText(uint64_t milliHz) {
-  const ipc::props::Property rate{"rate", "rate", "", false, ipc::props::Unit::hertz,
-                                  ipc::props::DecimalSpec{3, ipc::props::Unbounded{}, ipc::props::Unbounded{}, 0}};
-  auto text = device_properties::formatValue(rate, ipc::props::PropertyValue{"rate", static_cast<int64_t>(milliHz)});
-  return text ? *text : std::to_string(milliHz) + " mHz";
-}
-
 std::string unitText(const bitoscope_sink& sink) {
   const std::string samples = sink.bytes->channelMajor() ? "8 samples of " : "1 sample of ";
-  return samples + std::to_string(sink.numChannels) + " channels, " + bytesText(sink.bytes->capturedUnitBytes());
+  return std::format("{}{} channels, {}", samples, sink.numChannels, bytesText(sink.bytes->capturedUnitBytes()));
 }
 
 
@@ -335,10 +331,11 @@ SilenceWatchedByStream::~SilenceWatchedByStream() { sink_.streamWatchesSilence =
 namespace {
 
 constexpr std::chrono::milliseconds kStopLimit{BITOSCOPE_STOP_LIMIT_MS};
+static_assert(kEndLimit >= kStopLimit, "capture function has its stop limit also when host has gone");
 constexpr const char* kStuckRefusal = "START refused: capture function of earlier capture has not returned since its STOP";
 
 std::string stopLimitText() {
-  return "capture function did not return within " + std::to_string(BITOSCOPE_STOP_LIMIT_MS) + " ms of STOP";
+  return std::format("capture function did not return within {} ms of STOP", withThousands(BITOSCOPE_STOP_LIMIT_MS));
 }
 
 bool watchesSilence(const bitoscope_sink& sink) {
@@ -445,7 +442,7 @@ std::optional<std::string> LaRuntime::stopCapture(bool endRing) {
     run_->sink.abandoned = true;
     ring_.cancelWaits();
     const std::string text = stopLimitText();
-    logLine(ipc::LogLevel::error, text + "; every START is refused until it returns");
+    logLine(ipc::LogLevel::error, std::format("{}; every START is refused until it returns", text));
     stuck_ = std::move(run_);
     return text;
   }
@@ -470,7 +467,7 @@ void runCapture(const LogicAnalyzerRegistration& la, bitoscope_sink& sink, const
   try {
     la.capture(la.session, &capture, &sink);
   } catch (const std::exception& e) {
-    (void)failDelivery(sink, std::string("capture function threw: ") + e.what(), !sink.failure);
+    (void)failDelivery(sink, std::format("capture function threw: {}", e.what()), !sink.failure);
   } catch (...) {
     (void)failDelivery(sink, "capture function threw", !sink.failure);
   }
@@ -484,18 +481,19 @@ void runCapture(const LogicAnalyzerRegistration& la, bitoscope_sink& sink, const
   } else if (sink.limit != 0 && sink.next >= sink.limit) {
     ended.reason = ipc::la::EndReason::sampleLimitReached;
   } else {
-    std::string why = sink.limit != 0 ? "before sample limit of " + std::to_string(sink.limit)
+    std::string why = sink.limit != 0 ? std::format("before sample limit of {}", withThousands(sink.limit))
                                       : "before STOP (capture with no sample limit runs until STOP)";
-    (void)failDelivery(sink, "capture function returned after " + std::to_string(sink.next) + " samples, " + why, true);
+    (void)failDelivery(sink, std::format("capture function returned after {} samples, {}", withThousands(sink.next),
+                                         why), true);
     ended.message = *sink.failure;
   }
   auto payload = ipc::la::encodeEvent(ended);
   if (!payload) {
-    logLine(ipc::LogLevel::error, "capture's end could not be encoded: " + payload.error());
+    logLine(ipc::LogLevel::error, std::format("capture's end could not be encoded: {}", payload.error()));
     return;
   }
   if (auto sent = sendFacetEvent(kLaFacetName, std::move(*payload)); !sent) {
-    logLine(ipc::LogLevel::error, "capture's end could not be sent: " + sent.error());
+    logLine(ipc::LogLevel::error, std::format("capture's end could not be sent: {}", sent.error()));
   }
 }
 
@@ -504,9 +502,7 @@ void runCapture(const LogicAnalyzerRegistration& la, bitoscope_sink& sink, const
 FacetAnswer LaRuntime::handle(std::span<const uint8_t> payload) {
   auto command = ipc::la::decodeCommand(payload);
   if (!command) {
-    const ipc::DecodeError& error = command.error();
-    return ipc::Refusal{"la.acquisition cannot act on this command: " + error.message,
-                        error.kind == ipc::DecodeErrorKind::unknownMember ? error.member : uint16_t{0}};
+    return ipc::Refusal{std::format("la.acquisition cannot act on this command: {}", command.error().message)};
   }
   if (const auto* s = std::get_if<ipc::la::StartCapture>(&*command)) return start(*s);
   const bool wasRunning = run_ != nullptr;
@@ -521,16 +517,15 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
   if (channels < 32 && (s.channelMask >> channels) != 0) {
     const int highest = 31 - std::countl_zero(s.channelMask);
     return ipc::FacetReply{false,
-                           "START refused: channel mask " + maskText(s.channelMask) + " selects channel " +
-                               std::to_string(highest) + ", but this logic analyzer has channels 0 to " +
-                               std::to_string(channels - 1),
+                           std::format("START refused: channel mask {} selects channel {}, but this logic analyzer "
+                                       "has channels 0 to {}", maskText(s.channelMask), highest, channels - 1),
                            {}};
   }
   const auto& rates = registration_.sampleRatesMilliHz;
   if (std::find(rates.begin(), rates.end(), s.sampleRateMilliHz) == rates.end()) {
     return ipc::FacetReply{false,
-                           "START refused: sample rate of " + std::to_string(s.sampleRateMilliHz) +
-                               " mHz is not one this logic analyzer offers",
+                           std::format("START refused: sample rate of {} is not one this logic analyzer offers",
+                                       display_text::formatFrequency(s.sampleRateMilliHz)),
                            {}};
   }
   const auto selected = static_cast<uint32_t>(std::popcount(s.channelMask));
@@ -539,13 +534,14 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
     const std::string& reason = registration_.rateCeilingReason;
     return ipc::FacetReply{false,
                            std::format("START refused: {} channel{}: at most {}, and {} was asked for{}{}", selected,
-                                       selected == 1 ? "" : "s", rateText(ceilings[selected - 1]),
-                                       rateText(s.sampleRateMilliHz), reason.empty() ? "" : ": ", reason),
+                                       selected == 1 ? "" : "s", display_text::formatFrequency(ceilings[selected - 1]),
+                                       display_text::formatFrequency(s.sampleRateMilliHz), reason.empty() ? "" : ": ",
+                                       reason),
                            {}};
   }
-  if (auto stuck = stopCapture(true)) return ipc::FacetReply{false, "START refused: " + *stuck, {}};
+  if (auto stuck = stopCapture(true)) return ipc::FacetReply{false, std::format("START refused: {}", *stuck), {}};
   if (auto opened = ring_.beginCapture(s.bulkRingName, s.captureId); !opened) {
-    return ipc::FacetReply{false, "START refused: " + opened.error(), {}};
+    return ipc::FacetReply{false, std::format("START refused: {}", opened.error()), {}};
   }
   auto run = std::make_unique<Run>();
   run->sink.ring = &ring_;
@@ -558,7 +554,7 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
   run->sink.silenceLimitMs = registration_.silenceLimitMs;
   if (auto chosen = describeBytes(run->sink, registration_.deviceBytes); !chosen) {
     ring_.captureStarted(false);
-    return ipc::FacetReply{false, "START refused: " + chosen.error(), {}};
+    return ipc::FacetReply{false, std::format("START refused: {}", chosen.error()), {}};
   }
   run->sink.buffered = s.mode == ipc::la::AcquisitionMode::buffered;
   run->capture.sample_rate_milli_hz = s.sampleRateMilliHz;
@@ -579,7 +575,7 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
     try {
       status = registration_.prepare(registration_.session, &run->capture, &run->sink, &reply);
     } catch (const std::exception& e) {
-      reply.message = std::string("prepare function threw: ") + e.what();
+      reply.message = std::format("prepare function threw: {}", e.what());
     } catch (...) {
       reply.message = "prepare function threw";
     }
@@ -587,13 +583,14 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
     if (status != BITOSCOPE_OK) {
       ring_.captureStarted(false);
       return ipc::FacetReply{
-          false, "START refused: " + (reply.message.empty() ? std::string("driver refused it") : reply.message), {}};
+          false, std::format("START refused: {}",
+                             reply.message.empty() ? std::string("driver refused it") : reply.message), {}};
     }
   }
   if (samplesPerChunk(run->sink, Room::capturedBytes) == 0) {
-    std::string refusal = "START refused: ring slot holds " + bytesText(ring_.slotPayloadBytes().value_or(0)) +
-                          ", less than one unit of this capture (" + unitText(run->sink) +
-                          "); nothing could be delivered";
+    std::string refusal = std::format("START refused: ring slot holds {}, less than one unit of this capture ({}); "
+                                      "nothing could be delivered", bytesText(ring_.slotPayloadBytes().value_or(0)),
+                                      unitText(run->sink));
     ring_.captureStarted(false);
     return ipc::FacetReply{false, std::move(refusal), {}};
   }
@@ -608,7 +605,7 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
     run->markReturned();
     run->join();
     ring_.captureStarted(false);
-    return ipc::FacetReply{false, std::string("START refused: no capture thread could be started: ") + e.what(), {}};
+    return ipc::FacetReply{false, std::format("START refused: no capture thread could be started: {}", e.what()), {}};
   }
   ring_.captureStarted(true);
   run_ = std::move(run);
@@ -624,7 +621,7 @@ namespace {
 int overAfterThrow(bitoscope_sink* sink, const char* what) {
   if (sink == nullptr || sink->failure) return BITOSCOPE_CAPTURE_OVER;
   try {
-    (void)sdk::failDelivery(*sink, std::string(what) + " failed", true);
+    (void)sdk::failDelivery(*sink, std::format("{} failed", what), true);
   } catch (...) {
     sink->delivering = false;
   }
@@ -709,14 +706,14 @@ int bitoscope_set_device_bytes(bitoscope_sink* sink, const bitoscope_device_byte
       return BITOSCOPE_ERROR;
     }
     if (auto described = sdk::describeBytes(*sink, *bytes); !described) {
-      sdk::logLine(bitoscope::ipc::LogLevel::error, "bitoscope_set_device_bytes(): " + described.error());
+      sdk::logLine(bitoscope::ipc::LogLevel::error, std::format("bitoscope_set_device_bytes(): {}", described.error()));
       return BITOSCOPE_ERROR;
     }
     if (!sink->starting && sdk::samplesPerChunk(*sink, sdk::Room::capturedBytes) == 0) {
       (void)sdk::failDelivery(*sink,
-                              "ring slot holds " + sdk::bytesText(sink->ring->slotPayloadBytes().value_or(0)) +
-                                  ", less than one unit of this capture (" + sdk::unitText(*sink) +
-                                  "); nothing could be delivered",
+                              std::format("ring slot holds {}, less than one unit of this capture ({}); nothing could "
+                                          "be delivered", sdk::bytesText(sink->ring->slotPayloadBytes().value_or(0)),
+                                          sdk::unitText(*sink)),
                               true);
       return BITOSCOPE_ERROR;
     }

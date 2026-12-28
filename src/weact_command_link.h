@@ -10,22 +10,10 @@
 #include <span>
 #include <string>
 
+#include "command_pipe.h"
 #include "weact_protocol.h"
 
 namespace weact {
-
-struct LinkError {
-  std::string text;
-  bool timeout = false;
-  bool gone = false;
-};
-
-class CommandPipe {
- public:
-  virtual ~CommandPipe() = default;
-  virtual std::expected<void, LinkError> send(std::span<const uint8_t> bytes, uint32_t timeoutMs) = 0;
-  virtual std::expected<size_t, LinkError> receive(std::span<uint8_t> bytes, uint32_t timeoutMs) = 0;
-};
 
 class CommandLink {
  public:
@@ -40,6 +28,8 @@ class CommandLink {
 };
 
 std::expected<void, LinkError> setInputLevel(CommandLink& link, int64_t decivolts);
+
+std::string whyStreamStopped(CommandLink& link, SampleWidth width);
 
 }
 

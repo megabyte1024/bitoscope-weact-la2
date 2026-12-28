@@ -10,9 +10,12 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+
+#include "ring_objects.h"
 
 namespace bitoscope::bulk_ring {
 
@@ -279,10 +282,8 @@ class BulkRing {
 
   static std::expected<BulkRing, std::string> open(std::string_view name, Timing timing = {});
 
-  BulkRing(BulkRing&& other) noexcept;
+  BulkRing(BulkRing&&) noexcept = default;
   BulkRing& operator=(BulkRing&& other) noexcept;
-  BulkRing(const BulkRing&) = delete;
-  BulkRing& operator=(const BulkRing&) = delete;
   ~BulkRing();
 
   const std::string& name() const { return name_; }
@@ -290,7 +291,9 @@ class BulkRing {
   uint64_t slotPayloadBytes() const { return slot_payload_bytes_; }
   uint64_t captureId() const { return capture_id_; }
   uint32_t flushAfterMs() const { return flush_after_ms_; }
-  size_t mappingBytes() const { return mapping_bytes_; }
+  size_t mappingBytes() const { return mapping_.bytes(); }
+
+  void removeNames() noexcept;
 
   uint64_t nowMs() const;
 
@@ -337,9 +340,8 @@ class BulkRing {
  private:
   friend struct BulkRingTestAccess;
 
-  BulkRing(std::string name, uint8_t* base, size_t mapping_bytes, void* native_handle, bool owner,
-           Timing timing);
-  void releaseMapping() noexcept;
+  BulkRing(std::string name, SharedMapping mapping, WakeObject wake, WakeObject producer_wake,
+           std::optional<CreatorRole> created_as, Timing timing);
   void abandonProduction() noexcept;
   uint64_t endOfLastCommit() const;
 
@@ -356,15 +358,10 @@ class BulkRing {
   void blockUntilRoom(uint64_t timeout_ms);
 
   std::string name_;
-  uint8_t* base_ = nullptr;
-  size_t mapping_bytes_ = 0;
-  void* native_handle_ = nullptr;
-  void* wake_ = nullptr;
-  std::string wake_name_;
-  void* producer_wake_ = nullptr;
-  std::string producer_wake_name_;
-  bool owner_ = false;
-  CreatorRole creator_role_ = CreatorRole::Consumer;
+  SharedMapping mapping_;
+  WakeObject wake_;
+  WakeObject producer_wake_;
+  std::optional<CreatorRole> created_as_;
   Timing timing_;
 
   // WHY: Geometry is read once and never re-read from the mapping: the other process could change it after a check.

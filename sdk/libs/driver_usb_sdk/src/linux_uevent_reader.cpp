@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <system_error>
 
@@ -21,8 +22,7 @@ namespace bitoscope::plugin_c_sdk {
 namespace {
 
 std::string systemError(std::string_view what, int errorNumber) {
-  return std::string(what) + ": " + std::generic_category().message(errorNumber) + " (errno " +
-         std::to_string(errorNumber) + ")";
+  return std::format("{}: {} (errno {})", what, std::generic_category().message(errorNumber), errorNumber);
 }
 
 }

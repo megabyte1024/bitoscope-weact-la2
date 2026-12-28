@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <format>
 #include <mutex>
 #include <optional>
 
@@ -120,17 +121,17 @@ std::string overWords(std::string_view text, Each each) {
 }
 
 std::optional<std::string> problemWith(const Abbreviation& entry) {
-  const std::string named = "'" + entry.upper + "'";
+  const std::string named = std::format("'{}'", entry.upper);
   if (entry.upper.empty()) return std::string("abbreviation needs 'upper'");
   for (const char c : entry.upper) {
     if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) continue;
     if (static_cast<unsigned char>(c) >= 0x80) {
-      return named + " is not ASCII; write ASCII 'upper' and put its own text in 'shown'";
+      return std::format("{} is not ASCII; write ASCII 'upper' and put its own text in 'shown'", named);
     }
-    return named + " must be upper case ASCII letters and digits";
+    return std::format("{} must be upper case ASCII letters and digits", named);
   }
   if (entry.upper == "THE" || entry.upper == "A" || entry.upper == "AN") {
-    return named + " is article, and user-visible text has none";
+    return std::format("{} is article, and user-visible text has none", named);
   }
   return std::nullopt;
 }

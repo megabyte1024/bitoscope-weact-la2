@@ -82,6 +82,12 @@ std::expected<void, LinkError> setInputLevel(CommandLink& link, int64_t decivolt
   return {};
 }
 
+std::string whyStreamStopped(CommandLink& link, SampleWidth width) {
+  const bool stoppedByFullMemory = link.request(Command::version, {}, kVersionReplyWaitMs).has_value();
+  if (!stoppedByFullMemory) return {};
+  return std::format("analyzer memory filled up, samples were not sent fast enough: {}", slowerCaptureAdvice(width));
+}
+
 std::expected<void, LinkError> CommandLink::send(Command command, std::span<const uint8_t> payload) {
   const auto bytes = encodeCommand(command, payload);
   return pipe_.send(bytes, kSendTimeoutMs);

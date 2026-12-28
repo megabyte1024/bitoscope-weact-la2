@@ -18,6 +18,7 @@
 namespace bitoscope::ipc::la {
 
 inline constexpr std::string_view kFacetName = "la.acquisition";
+inline constexpr uint32_t kFacetMajor = 1;
 
 struct ChannelPreset {
   uint32_t channel = 0;

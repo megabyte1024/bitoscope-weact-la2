@@ -4,8 +4,11 @@
 
 #include "weact_protocol.h"
 
+#include <algorithm>
 #include <array>
 #include <format>
+#include <functional>
+#include <string_view>
 
 namespace weact {
 
@@ -22,8 +25,7 @@ struct TableEntry {
   uint64_t divider;
 };
 
-// WHY: Order is device's own rate table: code sent is this index minus link's first usable index.
-constexpr std::array<TableEntry, 25> kDeviceRateTable{{
+constexpr std::array<TableEntry, 25> kRatesInDeviceOrder{{
     {32, 2},  {30, 2},  {28, 2},  {26, 2},  {25, 2},  {24, 2},  {22, 2},  {20, 2},  {18, 2},
     {32, 4},  {30, 4},  {28, 4},  {26, 4},  {25, 4},  {24, 4},  {22, 4},  {32, 8},  {32, 10},
     {24, 10}, {32, 20}, {32, 25}, {24, 25}, {32, 50}, {24, 50}, {16, 50},
@@ -33,8 +35,9 @@ constexpr uint64_t rateOf(const TableEntry& entry) {
   return kCrystalMilliHz * entry.pllTimesTwo / 2 / entry.divider;
 }
 
-static_assert(rateOf(kDeviceRateTable.front()) == 200'000'000'000ull);
-static_assert(rateOf(kDeviceRateTable.back()) == 4'000'000'000ull);
+static_assert(std::ranges::is_sorted(kRatesInDeviceOrder, std::ranges::greater{}, rateOf));
+static_assert(rateOf(kRatesInDeviceOrder.front()) == 200'000'000'000ull);
+static_assert(rateOf(kRatesInDeviceOrder.back()) == 4'000'000'000ull);
 
 constexpr size_t kHighSpeedFirstEightChannels = 17;
 constexpr size_t kHighSpeedFirstSixteenChannels = 19;
@@ -82,6 +85,8 @@ std::expected<FirmwareVersion, std::string> parseVersion(std::span<const uint8_t
   return FirmwareVersion{payload[0], payload[1]};
 }
 
+std::string_view linkText(Link link) { return link == Link::superSpeed ? "USB 3 SuperSpeed" : "USB 2.0 high speed"; }
+
 SampleWidth widthFor(uint32_t channelMask) {
   constexpr uint32_t kEightChannelMask = 0xFF;
   return (channelMask & ~kEightChannelMask) == 0 ? SampleWidth::eightChannels : SampleWidth::sixteenChannels;
@@ -91,18 +96,23 @@ uint32_t bytesPerSample(SampleWidth width) { return width == SampleWidth::eightC
 
 uint32_t channelsOf(SampleWidth width) { return width == SampleWidth::eightChannels ? 8 : 16; }
 
+std::string slowerCaptureAdvice(SampleWidth width) {
+  const std::string_view otherWay = width == SampleWidth::sixteenChannels ? " or only D0-D7" : "";
+  return std::format("choose lower sample rate{}", otherWay);
+}
+
 std::vector<uint64_t> ratesFor(Link link, SampleWidth width) {
   std::vector<uint64_t> rates;
-  for (size_t index = firstUsableIndex(link, width); index < kDeviceRateTable.size(); ++index) {
-    rates.push_back(rateOf(kDeviceRateTable[index]));
+  for (size_t index = firstUsableIndex(link, width); index < kRatesInDeviceOrder.size(); ++index) {
+    rates.push_back(rateOf(kRatesInDeviceOrder[index]));
   }
   return rates;
 }
 
 std::optional<uint8_t> rateCode(Link link, SampleWidth width, uint64_t sampleRateMilliHz) {
   const size_t first = firstUsableIndex(link, width);
-  for (size_t index = first; index < kDeviceRateTable.size(); ++index) {
-    if (rateOf(kDeviceRateTable[index]) == sampleRateMilliHz) return static_cast<uint8_t>(index - first);
+  for (size_t index = first; index < kRatesInDeviceOrder.size(); ++index) {
+    if (rateOf(kRatesInDeviceOrder[index]) == sampleRateMilliHz) return static_cast<uint8_t>(index - first);
   }
   return std::nullopt;
 }
