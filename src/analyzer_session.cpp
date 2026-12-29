@@ -56,6 +56,7 @@ std::expected<void, std::string> AnalyzerSession::capture(const Capture& capture
   stream.device = &usb_;
   stream.endpoint = kSampleEndpoint;
   stream.drain = sendsSamplesAfterStop();
+  stream.rawIo = true;
   stream.deviceName = deviceName_;
   stream.started = [this] { return explained("starting", start(width_)); };
   stream.stop = [this] { return explained("stopping", stop()); };

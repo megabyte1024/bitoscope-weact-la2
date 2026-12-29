@@ -33,8 +33,10 @@ the analyzer's high/low threshold follows it (`-c samplerate=20m:input_level=1.8
 continuously; when the host cannot keep up, it stops and the capture fails without saving anything.
 
 Tested on Linux: both firmwares over USB 2.0 High Speed and USB 3 SuperSpeed.
-Tested on Windows 11: the open source firmware over USB 3 SuperSpeed with the WinUSB driver, at every sample rate, without
-a signal on the inputs. WeAct firmware and USB 2.0 are not tested on Windows yet.
+Tested on Windows 11: the open source firmware 11 over USB 3 SuperSpeed with the WinUSB driver, at every sample rate, with
+signals on D0-D3. WeAct firmware and USB 2.0 are not tested on Windows yet.
+
+**Use the open source firmware 11 or newer.** With older versions captures at 8 and 10 MHz contain wrong samples.
 
 ## Prerequisites
 
