@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Thousands separator is an apostrophe: the comma is the decimal separator in many countries (owner decision).
-
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -30,6 +28,10 @@ std::string formatTime(std::uint64_t picoseconds);
 std::string formatTimePs(std::int64_t picoseconds);
 
 std::string formatExpectedTime(std::uint32_t seconds);
+
+std::string channelNumbers(std::uint32_t channelMask);
+
+std::string channelsText(std::uint32_t channelMask);
 
 struct TypedNumber {
   bool negative = false;

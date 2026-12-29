@@ -73,7 +73,6 @@ int runWatch(ipc::ByteSource& in, FrameOutput& out, const WatchedDevices& device
     std::optional<std::string> failure;
   };
   auto state = std::make_shared<State>();
-  // WHY: Notices start before the first look: a device that comes during that look would never be told.
   auto started = notices.start([state, &clock] {
     {
       std::lock_guard lock(state->mutex);

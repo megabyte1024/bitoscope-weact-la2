@@ -15,7 +15,7 @@ constexpr uint32_t kSendTimeoutMs = 1000;
 constexpr uint32_t kStaleReplyWaitMs = 20;
 constexpr int kStaleRepliesReadAtMost = 8;
 constexpr uint32_t kVersionReplyWaitMs = 300;
-constexpr int kVersionRequests = 3;
+constexpr int kRequestsUntilDataTogglesAgree = 3;
 
 }
 
@@ -28,8 +28,7 @@ std::expected<FirmwareVersion, LinkError> CommandLink::synchronize() {
       return std::unexpected(received.error());
     }
   }
-  // WHY: Device keeps USB data toggles over SET_CONFIGURATION and halt clears: first command or reply may be lost.
-  for (int attempt = 0; attempt < kVersionRequests; ++attempt) {
+  for (int attempt = 0; attempt < kRequestsUntilDataTogglesAgree; ++attempt) {
     if (auto sent = send(Command::version); !sent.has_value()) return std::unexpected(sent.error());
     const auto received = pipe_.receive(buffer, kVersionReplyWaitMs);
     if (!received.has_value()) {
@@ -42,7 +41,7 @@ std::expected<FirmwareVersion, LinkError> CommandLink::synchronize() {
     if (!version.has_value()) return std::unexpected(LinkError{version.error()});
     return *version;
   }
-  return std::unexpected(LinkError{std::format("no reply to {} version requests", kVersionRequests), true});
+  return std::unexpected(LinkError{std::format("no reply to {} version requests", kRequestsUntilDataTogglesAgree), true});
 }
 
 std::expected<Reply, LinkError> CommandLink::request(Command command, std::span<const uint8_t> payload,

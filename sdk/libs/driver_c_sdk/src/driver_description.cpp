@@ -391,7 +391,6 @@ int runListing(ipc::ByteSource& in, FrameOutput& output, const bitoscope_driver&
       .known = [&] { return cache.entries(clock.now()); },
       .whenAnswered = [&](std::function<void()> told) { cache.whenAnswered(std::move(told)); }};
   const auto leaveWith = [&](int exit) {
-    // WHY: An identify function that never returns would hold this process, and host waits for its end.
     if (cache.stillAsks() && options.endProcess) options.endProcess(exit);
     return exit;
   };

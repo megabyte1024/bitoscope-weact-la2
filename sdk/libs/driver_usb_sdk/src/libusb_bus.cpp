@@ -129,8 +129,7 @@ class LibusbBus : public UsbBus {
 
   std::expected<UsbStrings, std::string> strings(const UsbDeviceRecord& record) override {
 #if defined(__linux__)
-    // WHY: No control request here: one sent to device another program streams from can break its stream.
-    return linuxUsbStrings(systemLinuxUsbCheckSeams().sysfsDevices, record);
+    return usbStringsWithoutAskingDevice(systemLinuxUsbCheckSeams().sysfsDevices, record);
 #else
     for (libusb_device* device : devices()) {
       if (libusb_get_bus_number(device) != record.bus || libusb_get_device_address(device) != record.address) {
@@ -215,7 +214,7 @@ class LibusbDeviceSystem final : public UsbDeviceSystem {
     const auto record = recordOf(device);
     if (!record) return std::unexpected(usbCallOf(LIBUSB_ERROR_NO_DEVICE));
 #if defined(__linux__)
-    auto known = linuxUsbStrings(systemLinuxUsbCheckSeams().sysfsDevices, *record);
+    auto known = usbStringsWithoutAskingDevice(systemLinuxUsbCheckSeams().sysfsDevices, *record);
     if (!known) return std::unexpected(UsbCall{UsbCallKind::noDevice, std::move(known.error())});
     return std::move(*known);
 #else

@@ -18,6 +18,7 @@
 #include <variant>
 
 #include "numbers_as_text.h"
+#include "magnitude.h"
 
 namespace bitoscope::device_properties {
 
@@ -53,8 +54,7 @@ std::optional<int> prefixExponent(char c) {
 }
 
 std::string formatExactDecimal(int64_t raw, int scale) {
-  // WHY: Negate in uint64_t: signed negation of INT64_MIN is undefined behaviour.
-  uint64_t magnitude = raw < 0 ? (0 - static_cast<uint64_t>(raw)) : static_cast<uint64_t>(raw);
+  uint64_t magnitude = display_text::magnitudeOf(raw);
   for (; scale < 0; ++scale) magnitude *= 10;
   return std::format("{}{}", raw < 0 ? "-" : "", display_text::formatFixed(magnitude, static_cast<unsigned>(scale)));
 }
@@ -108,7 +108,7 @@ std::string formatNumeric(int64_t raw, uint32_t propertyDigits, props::Unit unit
     return std::format("{} {}", formatExactDecimal(0, static_cast<int>(propertyDigits)), symbol);
   }
 
-  const uint64_t magnitude = raw < 0 ? (0 - static_cast<uint64_t>(raw)) : static_cast<uint64_t>(raw);
+  const uint64_t magnitude = display_text::magnitudeOf(raw);
   const int numDigits = static_cast<int>(std::to_string(magnitude).size());
 
   static constexpr std::array<std::pair<std::string_view, int>, 8> kCandidates = {
@@ -119,7 +119,6 @@ std::string formatNumeric(int64_t raw, uint32_t propertyDigits, props::Unit unit
       return std::format("{} {}{}", formatExactDecimal(raw, scale), prefixSymbol, symbol);
     }
   }
-  // WHY: Unreachable after checkTree() but kept: a caller may pass a tree checkTree() never validated.
   const int scale = static_cast<int>(propertyDigits) - 12;
   return std::format("{} p{}", formatExactDecimal(raw, scale), symbol);
 }

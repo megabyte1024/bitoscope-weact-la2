@@ -38,6 +38,7 @@ bitoscope_enable_warnings(bitoscope_driver_usb)
 add_library(bitoscope_driver_usb_sdk STATIC
     src/block_keeper.cpp
     src/data_gap_watch.cpp
+    src/delivery_lag.cpp
     src/device_change_source.cpp
     src/usb_device_api.cpp
     src/usb_source.cpp

@@ -14,10 +14,10 @@ extern "C" {
 typedef struct bitoscope_usb_location {
   uint16_t vendor_id;
   uint16_t product_id;
-  uint8_t interface_number; /* IMPLEMENT: the interface your bitoscope_usb_id entry claims */
+  uint8_t interface_number;
   uint8_t bus;
-  uint8_t address;      /* IMPLEMENT: changes each time the device enumerates */
-  const uint8_t* ports; /* IMPLEMENT: the port path from the root hub: 4, 2 for id "usb-1-4.2" */
+  uint8_t address;
+  const uint8_t* ports;
   size_t num_ports;
 } bitoscope_usb_location;
 
@@ -100,10 +100,10 @@ void* bitoscope_usb_libusb_handle(bitoscope_usb_device* usb);
 typedef int (*bitoscope_usb_started_fn)(void* user);
 
 /* IMPLEMENT: Optional: send your device's stop command here, on the capture thread. It is called when the stream has
- * ended and no transfer is in flight any more, unless your device is gone. With drain set it is also called once
- * before the first drain read, with no transfer queued, so a device left sending by an earlier run stops before it
- * is read: your device may get it while idle, and it must be harmless then. Anything but BITOSCOPE_OK is logged as
- * a warning; the capture's outcome stays as it is. */
+ * ended and no transfer is in flight any more (with stop_while_reading: while every transfer still is), unless your
+ * device is gone. With drain set it is also called once before the first drain read, with no transfer queued, so a
+ * device left sending by an earlier run stops before it is read: your device may get it while idle, and it must be
+ * harmless then. Anything but BITOSCOPE_OK is logged as a warning; the capture's outcome stays as it is. */
 typedef int (*bitoscope_usb_stop_fn)(void* user);
 
 /* IMPLEMENT: Optional: for a device that packs its stream (no fixed bytes per sample). Called on the capture thread
@@ -200,9 +200,10 @@ typedef struct bitoscope_usb_stream {
   void* user;                       /* IMPLEMENT: passed to every function below */
   bitoscope_usb_started_fn started; /* IMPLEMENT: NULL: you started your device before the call */
   /* IMPLEMENT: 1: what the endpoint holds is read and thrown away before any transfer is queued; bytes still
-   * arriving after about 1 s of that fail the capture at sample 0, and the host retries it as start-up loss. With
-   * `stop` set, it is called first (see bitoscope_usb_stop_fn). Use drain only when your device starts in
-   * `started`: the bytes of a device already started would go too. */
+   * arriving after about 1 s of that fail the capture at sample 0, and the host retries it as start-up loss. That
+   * second is enough for a buffer of 268 MB at 400 MB/s. With `stop` set, it is called first (see
+   * bitoscope_usb_stop_fn). Use drain only when your device starts in `started`: the bytes of a device already started
+   * would go too. */
   int drain;
   /* IMPLEMENT: 1: on Windows the sample endpoint gets WinUSB's RAW_IO policy while the stream runs, so the USB stack
    * keeps queued reads going back to back; without it a streaming device with a small FIFO (the FX2) overflows
@@ -211,10 +212,14 @@ typedef struct bitoscope_usb_stream {
    * Ignored where there is no RAW_IO. 0: not asked for. */
   int raw_io;
   /* IMPLEMENT: Samples thrown away at the start of the stream (a settling time, say), rounded up to whole
-   * units: 8 samples in BITOSCOPE_CHANNEL_MAJOR and 1 in BITOSCOPE_SAMPLE_MAJOR. */
+   * units: 1 sample in BITOSCOPE_SAMPLE_MAJOR and a round of 8 in the other layouts. */
   uint64_t preroll_samples;
-  /* IMPLEMENT: Delivery that falls this many of your device's bytes behind its sample clock fails the capture:
-   * about what your device can hold before it drops data. 0: not checked; never in a buffered capture. */
+  /* IMPLEMENT: For a device that drops samples when its buffer is full and has no way to say so. What it must have
+   * sampled by now, of what the capture wants, less all that has arrived lies in its buffer: this many bytes there
+   * fail the capture. Set it a little below the size of that buffer: 2 MiB (one USB transfer) and what your device
+   * samples in 10 ms below. A pause of the computer that the transfers in flight and the buffer bridge does not fail
+   * it. The time counts from the call of `started`: start your device there. 0: not checked; never in a buffered
+   * capture. */
   uint64_t lag_limit_bytes;
   const char* device_name; /* IMPLEMENT: names your device in messages ("DLA was disconnected"); NULL: "USB device" */
   bitoscope_usb_stop_fn stop; /* IMPLEMENT: NULL: nothing is called */
@@ -223,7 +228,8 @@ typedef struct bitoscope_usb_stream {
   bitoscope_usb_stalled_fn stalled; /* IMPLEMENT: NULL: a stall's reason is the SDK's alone */
   /* IMPLEMENT: 1: when the host's ring is full, the stream waits for room instead of failing the capture; it reads no
    * transfer meanwhile, so use it only when your device holds its data back while the host does not read (a device
-   * with a large buffer of its own). 0: a full ring fails the capture where it filled. */
+   * with a large buffer of its own). If it drops samples once that buffer is full, set lag_limit_bytes too: it finds a
+   * loss during the wait. 0: a full ring fails the capture where it filled. */
   int wait_for_room;
   /* IMPLEMENT: NULL: your device cannot send again, and a break of the stream (a transfer that ends with an error, the
    * device leaving USB, no transfer for the silence limit) fails the capture where it happened. */
@@ -232,6 +238,12 @@ typedef struct bitoscope_usb_stream {
    * Some computers read USB too late when every core sleeps between two transfers, and a device with a small FIFO (the
    * FX2, say) then loses samples. It takes power, and no time from other programs. 0: no such thread. */
   int keep_core_awake;
+  /* IMPLEMENT: 1: for a device that must be read from until it has stopped: at the end of the stream `stop` is called
+   * while every transfer is in flight, and they are cancelled once it has returned. What still arrives is thrown away;
+   * a transfer that it fills goes out again while `stop` waits for a USB request, for 3 s at most. `stop` then leaves
+   * your device open and the sample endpoint alone. The call before a drain stays without transfers. 0: `stop` is
+   * called once the last transfer came back. */
+  uint64_t stop_while_reading;
 } bitoscope_usb_stream;
 
 #define bitoscope_stream_usb(sink, stream) bitoscope_stream_usb_sized((sink), (stream), sizeof(*(stream)))

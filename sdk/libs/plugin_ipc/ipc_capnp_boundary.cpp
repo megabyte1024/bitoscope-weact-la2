@@ -45,8 +45,6 @@ namespace bitoscope::ipc::detail {
 
 namespace {
 
-// WHY: KJ stack traces stay off: a dbghelp stack walk costs 455 us per malformed frame on Windows
-// against 14.8 us.
 class NoStackTraceCallback final : public kj::ExceptionCallback {
  public:
   StackTraceMode stackTraceMode() override { return StackTraceMode::NONE; }
@@ -54,17 +52,19 @@ class NoStackTraceCallback final : public kj::ExceptionCallback {
 
 DecodeError malformed(std::string message) { return DecodeError{DecodeErrorKind::malformed, std::move(message), {}, 0}; }
 
-// WHY: Segment size is measured, not derived: 64 KiB only halved page faults per job,
-// 512 KiB cut them to about 350.
 constexpr std::size_t kReusedSegmentWords = 65536;
 static_assert(kReusedSegmentWords >= capnp::SUGGESTED_FIRST_SEGMENT_WORDS);
 
 struct ReusedSegment {
-  // WHY: Reused first segment must be ZERO whenever no builder holds it:
-  // Cap'n Proto requires that of a given first segment.
   kj::Array<capnp::word> words;
   bool busy = false;
 };
+
+kj::Array<capnp::word> wordsOfZeros(std::size_t count) {
+  auto words = kj::heapArray<capnp::word>(count);
+  std::memset(words.begin(), 0, words.size() * sizeof(capnp::word));
+  return words;
+}
 
 thread_local std::array<ReusedSegment, 2> tReused;
 
@@ -82,16 +82,12 @@ class PooledBuilder {
       return;
     }
     if (held_->words == nullptr) {
-      held_->words = kj::heapArray<capnp::word>(kReusedSegmentWords);
-      std::memset(held_->words.begin(), 0, held_->words.size() * sizeof(capnp::word));
+      held_->words = wordsOfZeros(kReusedSegmentWords);
     }
     message_.emplace(held_->words.asPtr());
     held_->busy = true;
   }
   ~PooledBuilder() {
-    // WHY: The builder is destroyed before release: it zeroes the segment,
-    // which must be zero before another builder takes it.
-    message_.reset();
     if (held_ != nullptr) held_->busy = false;
   }
   PooledBuilder(const PooledBuilder&) = delete;
@@ -140,7 +136,6 @@ std::optional<DecodeError> readMessage(std::span<const uint8_t> bytes, const Mes
 
   NoStackTraceCallback noStackTraces;
   try {
-    // WHY: Copy into a word-aligned buffer: the caller's bytes may sit at any address.
     const std::size_t words = bytes.size() / kWord;
     auto aligned = kj::heapArray<capnp::word>(words);
     std::memcpy(aligned.begin(), bytes.data(), bytes.size());
@@ -154,8 +149,6 @@ std::optional<DecodeError> readMessage(std::span<const uint8_t> bytes, const Mes
       return DecodeError{DecodeErrorKind::trailingBytes,
                          std::format("{} bytes after end of message", (words - used) * kWord), {}, 0};
     }
-    // WHY: Every access to the message must happen inside read, inside this try:
-    // Cap'n Proto validates on access.
     return read(reader);
   } catch (const kj::Exception& e) {
     return malformed(std::format("malformed message: {}", e.getDescription().cStr()));

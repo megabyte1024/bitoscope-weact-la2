@@ -429,7 +429,7 @@ CaptureRing::CaptureRing() = default;
 
 CaptureRing::~CaptureRing() { stopFlushTimer(); }
 
-void CaptureRing::startFlushTimer(uint32_t flush_after_ms) {
+void CaptureRing::tryToStartFlushTimer(uint32_t flush_after_ms) {
   if (flush_after_ms == 0 || flush_timer_.joinable()) {
     return;
   }
@@ -440,7 +440,6 @@ void CaptureRing::startFlushTimer(uint32_t flush_after_ms) {
   try {
     flush_timer_ = std::thread([this, flush_after_ms] { runFlushTimer(flush_after_ms); });
   } catch (const std::system_error&) {
-    // WHY: Without a flush thread a quiet driver's last chunks wait for its next chunk, STOP or a failure: late, never lost.
   }
 }
 
@@ -466,9 +465,9 @@ void CaptureRing::runFlushTimer(uint32_t flush_after_ms) {
     }
     lock.unlock();
     {
-      // WHY: Use try_lock: a driver holding the ring is writing and commits slots itself, so it must never wait for this timer.
       std::unique_lock ring_lock(mutex_, std::try_to_lock);
-      if (ring_lock.owns_lock() && writer_ != nullptr) {
+      const bool write_waits_for_room = !ring_lock.owns_lock();
+      if (!write_waits_for_room && writer_ != nullptr) {
         writer_->flushIfDue();
       }
     }
@@ -503,7 +502,7 @@ std::expected<void, std::string> CaptureRing::beginCapture(std::string_view ring
     std::lock_guard lock(mutex_);
     writer_ = std::move(*opened);
   }
-  startFlushTimer(flush_after_ms);
+  tryToStartFlushTimer(flush_after_ms);
   return {};
 }
 

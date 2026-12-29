@@ -87,7 +87,6 @@ class HandleSink final : public ipc::ByteSink {
   HANDLE handle_;
 };
 
-// WHY: Made BEFORE any _dup2 touches `fd`.
 std::expected<HANDLE, std::string> duplicateOf(int fd, const char* name) {
   const auto original = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
   if (original == INVALID_HANDLE_VALUE || original == nullptr) {
@@ -162,7 +161,7 @@ std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd, std::funct
   }
   PrivateStdio result{std::make_unique<HandleSource>(*in), std::make_unique<HandleSink>(*out)};
   if (auto watched = endAfterHost(*in, kEndLimit, std::move(endProcess)); !watched) return std::unexpected(watched.error());
-  // WHY: Only now may fd 1 be replaced: _dup2 closes the handle it replaces.
+  // WHY: Duplicate the handle of fd 1 before this: _dup2 closes the original.
   if (_dup2(strayOutputFd, 1) != 0) return std::unexpected(std::string("pointing stdout at stderr failed"));
   SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(1)));
   int nul = -1;
@@ -188,7 +187,6 @@ std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd, std::funct
     ::dup2(nul, 0);
     ::close(nul);
   }
-  // WHY: A host that died must not kill the plugin with SIGPIPE: the write fails and the loop ends.
   std::signal(SIGPIPE, SIG_IGN);
   return result;
 #endif

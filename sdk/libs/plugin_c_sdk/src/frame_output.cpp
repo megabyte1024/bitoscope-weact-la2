@@ -12,7 +12,6 @@ namespace bitoscope::plugin_c_sdk {
 
 namespace {
 
-// WHY: Held for a whole send, so an ending loop cannot free the output under a sender.
 std::mutex gActiveMutex;
 FrameOutput* gActive = nullptr;
 

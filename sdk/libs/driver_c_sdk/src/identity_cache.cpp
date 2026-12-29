@@ -94,8 +94,8 @@ void IdentityCache::look(std::span<const SourceDevice> found, SteadyTime now) {
     if (known == known_.end()) known = known_.emplace(located.id, Known{}).first;
     Known& device = known->second;
     device.found = located;
-    // WHY: No check while it is asked: the check would find it held, by this very driver.
-    if (device.notSupported || device.asked != nullptr) continue;
+    const bool held_by_this_driver = device.asked != nullptr;
+    if (device.notSupported || held_by_this_driver) continue;
     AvailabilityCheck checked = source_.check(located);
     if (pauseBeforeBusyIsBelieved_ && becameBusy(device, checked)) {
       askedAgain.push_back(&device);

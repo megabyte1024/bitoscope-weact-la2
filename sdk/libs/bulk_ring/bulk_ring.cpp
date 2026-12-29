@@ -41,9 +41,9 @@ void storeRelease(T& word, T value) {
   std::atomic_ref<T>(word).store(value, std::memory_order_release);
 }
 
-// WHY: Wake-up handshake (store then load on each side) needs one total order: sequentially consistent.
 template <typename T>
 T loadSeqCst(T& word) {
+  // WHY: Acquire is too weak: each side of the wake-up stores and then loads, which needs one total order.
   return std::atomic_ref<T>(word).load(std::memory_order_seq_cst);
 }
 
@@ -53,9 +53,6 @@ void storeSeqCst(T& word, T value) {
 }
 
 constexpr auto kFailedWaitPause = std::chrono::milliseconds(1);
-
-// WHY: Waiting never sleeps or yields: a sleep costs a whole OS timer tick, a yield on a busy machine a whole
-// quantum (both measured). Spin a few microseconds, then block on the wake-up object.
 
 void spinHint() {
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
@@ -146,17 +143,21 @@ uint64_t mix64(uint64_t x) {
 }
 
 std::string makeRingName() {
-  static std::atomic<uint64_t> counter{0};
-  uint64_t value = 0;
+  uint64_t random = 0;
   try {
     std::random_device device;
-    value = (uint64_t{device()} << 32) ^ uint64_t{device()};
+    random = (uint64_t{device()} << 32) ^ uint64_t{device()};
   } catch (...) {
   }
-  // WHY: Mix in the clock and a per-process counter: some standard libraries ship a deterministic random_device.
+  return makeRingNameFrom(random);
+}
+
+std::string makeRingNameFrom(uint64_t random) {
+  static std::atomic<uint64_t> counter{0};
   const auto ticks = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-  value ^= mix64(ticks + 0x9E3779B97F4A7C15ull * (counter.fetch_add(1, std::memory_order_relaxed) + 1));
-  return std::format("bts-{}", hex64(value).substr(2));
+  const uint64_t differs_without_random =
+      mix64(ticks + 0x9E3779B97F4A7C15ull * (counter.fetch_add(1, std::memory_order_relaxed) + 1));
+  return std::format("bts-{}", hex64(random ^ differs_without_random).substr(2));
 }
 
 namespace {
@@ -190,7 +191,6 @@ std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uin
   if (!mapping) {
     return std::unexpected(std::move(mapping.error()));
   }
-  // WHY: Create the wake-up object before writing the magic: a plugin that finds a complete mapping must find it too.
   auto wake = WakeObject::create(name, wakeObjectName(name));
   if (!wake) {
     return std::unexpected(std::move(wake.error()));
@@ -201,8 +201,8 @@ std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uin
   }
   BulkRing ring(std::string(name), std::move(*mapping), std::move(*wake), std::move(*producer_wake), creator_role,
                 std::move(timing));
-  ring.slot_count_ = slot_count;
-  ring.slot_payload_bytes_ = slot_payload_bytes;
+  ring.checked_slot_count_ = slot_count;
+  ring.checked_slot_payload_bytes_ = slot_payload_bytes;
   ring.capture_id_ = capture_id;
   ring.flush_after_ms_ = flush_after_ms;
 
@@ -216,7 +216,6 @@ std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uin
   storeRelease(c.producer.producer_state, static_cast<uint32_t>(ProducerState::Attached));
   storeRelease(c.consumer.consumer_state, static_cast<uint32_t>(ConsumerState::Reading));
   storeRelease(c.consumer.consumer_heartbeat_ms, ring.nowMs());
-  // WHY: Write the magic last: a mapping whose magic is right is completely written.
   storeRelease(c.info.magic, kMagic);
   return ring;
 }
@@ -266,8 +265,8 @@ std::expected<BulkRing, std::string> BulkRing::open(std::string_view name, Timin
   }
   BulkRing ring(std::string(name), std::move(*mapping), std::move(*wake), std::move(*producer_wake), std::nullopt,
                 std::move(timing));
-  ring.slot_count_ = slot_count;
-  ring.slot_payload_bytes_ = slot_payload_bytes;
+  ring.checked_slot_count_ = slot_count;
+  ring.checked_slot_payload_bytes_ = slot_payload_bytes;
   ring.capture_id_ = c.info.capture_id;
   ring.flush_after_ms_ = c.info.flush_after_ms;
   return ring;
@@ -330,13 +329,13 @@ uint64_t BulkRing::endOfLastCommit() const {
   }
   const uint64_t slot = produced - 1;
   const uint32_t count = (std::min)(slotHeader(slot).chunk_count, layout::kMaxChunksPerSlot);
-  const uint64_t area = layout::chunkAreaBytes(slot_payload_bytes_);
+  const uint64_t area = layout::chunkAreaBytes(checked_slot_payload_bytes_);
   uint64_t offset = 0;
   uint64_t end = 0;
   for (uint32_t i = 0; i < count && offset + sizeof(layout::ChunkRecord) <= area; ++i) {
     const auto& record = *reinterpret_cast<const layout::ChunkRecord*>(chunkArea(slot) + offset);
     end = record.first_sample_index + record.num_samples;
-    offset += layout::chunkBytes((std::min)(record.payload_bytes, slot_payload_bytes_));
+    offset += layout::chunkBytes((std::min)(record.payload_bytes, checked_slot_payload_bytes_));
   }
   return end;
 }
@@ -345,11 +344,11 @@ layout::ControlBlock& BulkRing::control() const { return *reinterpret_cast<layou
 
 layout::SlotHeader& BulkRing::slotHeader(uint64_t index) const {
   return *reinterpret_cast<layout::SlotHeader*>(mapping_.base() +
-                                                layout::slotOffset(slot_payload_bytes_, index % slot_count_));
+                                                layout::slotOffset(checked_slot_payload_bytes_, index % checked_slot_count_));
 }
 
 uint8_t* BulkRing::chunkArea(uint64_t index) const {
-  return mapping_.base() + layout::chunkAreaOffset(slot_payload_bytes_, index % slot_count_);
+  return mapping_.base() + layout::chunkAreaOffset(checked_slot_payload_bytes_, index % checked_slot_count_);
 }
 
 uint64_t BulkRing::nowMs() const { return timing_.now_ms ? timing_.now_ms() : steadyNowMs(); }
@@ -370,7 +369,6 @@ uint64_t BulkRing::consumerHeartbeatMs() const { return loadAcquire(control().co
 
 FailedRecord BulkRing::failedRecord() const {
   layout::ProducerLine& p = control().producer;
-  // WHY: Write the failure record before release-storing Failed, never after: a reader trusts it once it sees Failed.
   if (loadAcquire(p.producer_state) != static_cast<uint32_t>(ProducerState::Failed)) {
     return {};
   }
@@ -390,15 +388,15 @@ AcquireError BulkRing::finishedError() const {
 
 bool BulkRing::fits(uint64_t max_bytes) const {
   return filling_.chunks < layout::kMaxChunksPerSlot &&
-         filling_.payload_bytes + layout::padded(max_bytes) <= layout::padded(slot_payload_bytes_);
+         filling_.payload_bytes + layout::padded(max_bytes) <= layout::padded(checked_slot_payload_bytes_);
 }
 
 std::expected<std::span<uint8_t>, AcquireError> BulkRing::tryAcquire(uint64_t max_bytes) {
-  if (max_bytes > slot_payload_bytes_) {
+  if (max_bytes > checked_slot_payload_bytes_) {
     return std::unexpected(AcquireError{
         AcquireErrorKind::TooLarge, std::format("chunk of {} bytes does not fit ring {}'s slots of {} bytes; chunk "
                                                 "never spans two slots", withThousands(max_bytes), inQuotes(name_),
-                                                withThousands(slot_payload_bytes_))});
+                                                withThousands(checked_slot_payload_bytes_))});
   }
   layout::ControlBlock& c = control();
   if (loadRelaxed(c.producer.producer_state) != static_cast<uint32_t>(ProducerState::Attached)) {
@@ -428,10 +426,10 @@ std::expected<std::span<uint8_t>, AcquireError> BulkRing::tryAcquire(uint64_t ma
                       filling_.seen_consumed, consumed)});
     }
     filling_.seen_consumed = consumed;
-    if (produced - consumed >= slot_count_) {
+    if (produced - consumed >= checked_slot_count_) {
       return std::unexpected(AcquireError{
           AcquireErrorKind::Full, std::format("ring {} is full: all {} slots hold chunks consumer has not released",
-                                              inQuotes(name_), withThousands(slot_count_))});
+                                              inQuotes(name_), withThousands(checked_slot_count_))});
     }
     filling_.open = true;
     filling_.chunks = 0;
@@ -472,7 +470,7 @@ void BulkRing::blockUntilRoom(uint64_t timeout_ms) {
   layout::ControlBlock& c = control();
   storeSeqCst(c.producer.producer_waiting, uint32_t{1});
   const auto full = [&] {
-    return loadRelaxed(c.producer.produced) - loadSeqCst(c.consumer.consumed) >= slot_count_ &&
+    return loadRelaxed(c.producer.produced) - loadSeqCst(c.consumer.consumed) >= checked_slot_count_ &&
            loadSeqCst(c.consumer.consumer_state) == static_cast<uint32_t>(ConsumerState::Reading);
   };
   if (full()) {
@@ -603,12 +601,23 @@ void BulkRing::wakeConsumer() {
   }
 }
 
+namespace {
+
+struct ProducerSeen {
+  uint32_t state;
+  uint64_t produced;
+};
+
+ProducerSeen stateAndThenAllProducedUpToIt(layout::ControlBlock& c) {
+  const uint32_t state = loadAcquire(c.producer.producer_state);
+  return {state, loadAcquire(c.producer.produced)};
+}
+
+}
+
 Poll BulkRing::peek() {
   layout::ControlBlock& c = control();
-  // WHY: Load producer state BEFORE produced: Ended or Failed is stored after the last commit, so produced then
-  // counts every commit.
-  const uint32_t state = loadAcquire(c.producer.producer_state);
-  const uint64_t produced = loadAcquire(c.producer.produced);
+  const auto [state, produced] = stateAndThenAllProducedUpToIt(c);
   const uint64_t consumed = loadRelaxed(c.consumer.consumed);
 
   Poll poll;
@@ -620,26 +629,24 @@ Poll BulkRing::peek() {
   if (produced < consumed) {
     return invalid(std::format("producer's count {} is behind consumer's {}", produced, consumed));
   }
-  if (produced - consumed > slot_count_) {
+  if (produced - consumed > checked_slot_count_) {
     return invalid(std::format("producer's count {} is more than ring's {} slots ahead of consumer's {}", produced,
-                               withThousands(slot_count_), consumed));
+                               withThousands(checked_slot_count_), consumed));
   }
   const uint64_t reading = consumed + reading_.ahead;
   if (produced != reading) {
-    // WHY: Copy the slot header out once and validate the copy: a producer rewriting the slot must not move a payload
-    // span outside it.
-    const layout::SlotHeader& slot = slotHeader(reading);
-    const uint32_t chunk_count = slot.chunk_count;
-    const uint64_t used_bytes = slot.used_bytes;
+    const layout::SlotHeader copy = slotHeader(reading);
+    const uint32_t chunk_count = copy.chunk_count;
+    const uint64_t used_bytes = copy.used_bytes;
     const std::string which = std::format("slot {}", reading);
     if (chunk_count == 0 || chunk_count > layout::kMaxChunksPerSlot) {
       return invalid(std::format("{} was committed with {} chunks; slot holds 1 to {}", which, chunk_count,
                                  layout::kMaxChunksPerSlot));
     }
-    if (used_bytes > layout::chunkAreaBytes(slot_payload_bytes_)) {
+    if (used_bytes > layout::chunkAreaBytes(checked_slot_payload_bytes_)) {
       return invalid(std::format("{} says its chunks take {} bytes, but slot holds {}", which,
                                  withThousands(used_bytes),
-                                 withThousands(layout::chunkAreaBytes(slot_payload_bytes_))));
+                                 withThousands(layout::chunkAreaBytes(checked_slot_payload_bytes_))));
     }
     if (reading_.chunks >= chunk_count) {
       return invalid(std::format("{} says it holds {} chunks, but {} of them have been read", which, chunk_count,
@@ -654,10 +661,10 @@ Poll BulkRing::peek() {
     const ChunkHeader header{record.first_sample_index, record.num_samples, record.num_channels,
                              record.encoding,           record.sample_rate_milli_hz, record.capture_id,
                              record.payload_bytes};
-    if (header.payload_bytes > slot_payload_bytes_) {
+    if (header.payload_bytes > checked_slot_payload_bytes_) {
       return invalid(std::format("chunk {} of {} claims payload of {} bytes, but chunk carries at most {}",
                                  reading_.chunks, which, withThousands(header.payload_bytes),
-                                 withThousands(slot_payload_bytes_)));
+                                 withThousands(checked_slot_payload_bytes_)));
     }
     const uint64_t end = at + layout::chunkBytes(header.payload_bytes);
     const bool last = reading_.chunks + 1 == chunk_count;

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Every union's first member is `none :Void`: an all-zero message decodes as it and is refused.
-# Enum names avoid C++ macro names (ERROR, DEBUG): generated code is upper case; windows.h defines ERROR.
-
 @0xf2165ec1225a4014;
 
 using Cxx = import "/capnp/c++.capnp";
@@ -44,7 +41,6 @@ struct DeviceInfo {
   identified @6 :Bool;
 }
 
-# WHY: FacetRequest.name stays field @0: an old host's List(Text) reads as List(FacetRequest) with names only.
 struct FacetRequest {
   name @0 :Text;
   minMajor @1 :UInt32;

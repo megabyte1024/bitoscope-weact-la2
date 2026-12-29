@@ -25,7 +25,6 @@ long LibusbContextShare::users() const {
 }
 
 std::ptrdiff_t LibusbContextShare::listDevices(libusb_context* context, libusb_device*** devices) {
-  // WHY: libusb for Windows frees paths in its records of devices while it lists, which another list or an open reads.
   const std::lock_guard one(deviceRecords_);
   return calls_.list(context, devices);
 }

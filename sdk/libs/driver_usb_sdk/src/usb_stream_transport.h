@@ -44,6 +44,7 @@ class UsbStreamTransport {
   virtual std::span<const uint8_t> received(uint32_t transfer) const = 0;
   virtual std::expected<void, UsbError> submit(uint32_t transfer) = 0;
   virtual void cancel(uint32_t transfer) = 0;
+  virtual void resubmitCompletedFor([[maybe_unused]] uint32_t ms) {}
   virtual bool deviceIsGone() { return false; }
   virtual std::expected<void, UsbError> clearHalt([[maybe_unused]] uint8_t endpoint) {
     return std::unexpected(UsbError{false, "clear halt not supported"});

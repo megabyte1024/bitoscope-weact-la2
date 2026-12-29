@@ -117,8 +117,7 @@ void waitUntilGone(int input) {
 
 }
 
-void endThisProcessWith(int exit) noexcept {
-  // WHY: No exit(): it destroys static objects that the plugin's function, which has not returned, still uses.
+void endThisProcessWithoutCleanup(int exit) noexcept {
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit));
 #else
@@ -126,7 +125,7 @@ void endThisProcessWith(int exit) noexcept {
 #endif
 }
 
-void endThisProcess() noexcept { endThisProcessWith(kExitFailed); }
+void endThisProcess() noexcept { endThisProcessWithoutCleanup(kExitFailed); }
 
 std::expected<void, std::string> endAfterHost(HostPipe input, std::chrono::milliseconds limit, std::function<void()> end) {
   if (!tellsItsEnd(input)) return {};

@@ -29,6 +29,7 @@
 #include "frame_output.h"
 #include "host_end.h"
 #include "numbers_as_text.h"
+#include "rate_ceiling.h"
 #include "sink_facts.h"
 
 using bitoscope::plugin_ring::CaptureRing;
@@ -36,7 +37,6 @@ using bitoscope::plugin_ring::RingChunk;
 using bitoscope::plugin_ring::RingWriteError;
 using bitoscope::plugin_ring::RingWriteErrorKind;
 
-// WHY: Sink fields are written on the capture thread only, except the atomics the main loop and watchdog set.
 struct bitoscope_sink {
   CaptureRing* ring = nullptr;
   uint64_t captureId = 0;
@@ -79,7 +79,6 @@ int over(bitoscope_sink& sink) {
   return BITOSCOPE_CAPTURE_OVER;
 }
 
-// WHY: The ring turns non-ASCII into '?', so the message goes through asciiText().
 int failDelivery(bitoscope_sink& sink, std::string message, bool markRing) {
   if (markRing) (void)sink.ring->failCapture(sink.captureId, sink.next, 0, display_text::asciiText(message));
   logLine(ipc::LogLevel::error, std::format("capture failed: {}", message));
@@ -103,7 +102,6 @@ int failStalled(bitoscope_sink& sink) {
 int gate(bitoscope_sink& sink) {
   if (refusedInStart(sink, "write")) return BITOSCOPE_CAPTURE_OVER;
   if (!sink.delivering || sink.abandoned.load()) return over(sink);
-  // WHY: A buffered capture writes out what its device holds AFTER STOP; a streaming one stops writing.
   if (!sink.buffered && sink.stopRequested.load()) return over(sink);
   if (sink.stalled.load()) return failStalled(sink);
   return BITOSCOPE_OK;
@@ -121,7 +119,6 @@ void advance(bitoscope_sink& sink, uint64_t samples) {
   sink.progress.store(sink.next, std::memory_order_relaxed);
 }
 
-// WHY: STOP cancelling a wait is not a failure; the ring already holds its own failures.
 int ringError(bitoscope_sink& sink, const RingWriteError& error) {
   if (error.kind == RingWriteErrorKind::Stopped && (sink.stopRequested.load() || sink.abandoned.load() || sink.failure)) {
     return over(sink);
@@ -154,8 +151,8 @@ std::expected<void, std::string> describeBytes(bitoscope_sink& sink, const bitos
   auto compactor = DeviceByteCompactor::create(bytes, sink.deviceChannels, sink.channelMask);
   if (!compactor) return std::unexpected(std::move(compactor.error()));
   sink.bytes = std::move(*compactor);
-  sink.encoding = sink.bytes->channelMajor() ? plugin_ring::kRingEncodingChannelMajor
-                                             : plugin_ring::kRingEncodingSampleMajor;
+  sink.encoding = sink.bytes->capturedChannelMajor() ? plugin_ring::kRingEncodingChannelMajor
+                                                     : plugin_ring::kRingEncodingSampleMajor;
   return {};
 }
 
@@ -203,7 +200,6 @@ int write(bitoscope_sink* sink, const void* samples, uint64_t count, bool wait) 
     if (!written) return ringError(*sink, written.error());
     return delivered(*sink, take);
   }
-  // WHY: Each piece holds whole units of the device's bytes so it starts at a unit boundary of the caller's data.
   const uint64_t perChunk = samplesPerChunk(*sink, Room::capturedBytes);
   if (perChunk == 0) return failDelivery(*sink, "ring's slots cannot hold one sample of this capture", true);
   uint64_t done = 0;
@@ -289,7 +285,6 @@ int commitSamples(bitoscope_sink* sink, uint64_t num_samples, Room room) {
                         std::format("bitoscope_commit_samples() of {} samples, but room for {} was begun",
                                     withThousands(num_samples), withThousands(begun)), true);
   }
-  // WHY: A chunk begun before STOP is still delivered; only the samples up to the limit count.
   const uint64_t take = withinLimit(*sink, num_samples);
   if (room == Room::deviceBytes && !sink->bytes->copies()) compactInto(*sink, sink->begunRoom, take, sink->begunRoom);
   auto committed = sink->ring->commitChunk(
@@ -301,7 +296,7 @@ int commitSamples(bitoscope_sink* sink, uint64_t num_samples, Room room) {
 namespace {
 
 std::string unitText(const bitoscope_sink& sink) {
-  const std::string samples = sink.bytes->channelMajor() ? "8 samples of " : "1 sample of ";
+  const std::string samples = sink.bytes->capturedChannelMajor() ? "8 samples of " : "1 sample of ";
   return std::format("{}{} channels, {}", samples, sink.numChannels, bytesText(sink.bytes->capturedUnitBytes()));
 }
 
@@ -316,6 +311,7 @@ SinkStreamFacts sinkStreamFacts(const bitoscope_sink& sink) {
   facts.silenceLimitMs = sink.silenceLimitMs;
   facts.properties = sink.properties;
   facts.chunkSamples = samplesPerChunk(sink, Room::capturedBytes);
+  if (sink.limit != 0) facts.samplesToLimit = sink.limit - sink.next;
   if (sink.bytes) {
     facts.unitSamples = sink.bytes->unitSamples();
     facts.unitBytes = sink.bytes->deviceUnitBytes();
@@ -354,7 +350,7 @@ bool silenceCounts(const bitoscope_sink& sink, uint64_t written) {
 struct LaRuntime::Run {
   bitoscope_sink sink;
   bitoscope_capture capture{};
-  std::vector<ipc::props::PropertyValue> properties;
+  std::vector<ipc::props::PropertyValue> propertiesAtStart;
   std::vector<bitoscope_property_value> cProperties;
   std::thread thread;
   std::thread watchdog;
@@ -401,7 +397,6 @@ struct LaRuntime::Run {
         continue;
       }
       if (now - quietSince >= limit) {
-        // WHY: Only set the flag: the capture thread fails the capture itself, so no sink field is written here.
         sink.stalled = true;
         return;
       }
@@ -435,10 +430,8 @@ void LaRuntime::abandon() {
 std::optional<std::string> LaRuntime::stopCapture(bool endRing) {
   if (!run_) return std::nullopt;
   run_->sink.stopRequested = true;
-  // WHY: A streaming write waiting for room gives up; a buffered capture is still writing out and must finish.
   if (!run_->sink.buffered) ring_.cancelWaits();
   if (!run_->waitReturned(kStopLimit)) {
-    // WHY: Keep the ring open: the capture thread may still hold a begun chunk in it.
     run_->sink.abandoned = true;
     ring_.cancelWaits();
     const std::string text = stopLimitText();
@@ -528,13 +521,11 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
                                        display_text::formatFrequency(s.sampleRateMilliHz)),
                            {}};
   }
-  const auto selected = static_cast<uint32_t>(std::popcount(s.channelMask));
-  const auto& ceilings = registration_.rateCeilingsMilliHz;
-  if (selected >= 1 && selected <= ceilings.size() && s.sampleRateMilliHz > ceilings[selected - 1]) {
+  const auto ceiling = ipc::la::rateCeiling(s.channelMask, registration_.rateCeilingsMilliHz, registration_.rateGroups);
+  if (ceiling && s.sampleRateMilliHz > ceiling->milliHz) {
     const std::string& reason = registration_.rateCeilingReason;
     return ipc::FacetReply{false,
-                           std::format("START refused: {} channel{}: at most {}, and {} was asked for{}{}", selected,
-                                       selected == 1 ? "" : "s", display_text::formatFrequency(ceilings[selected - 1]),
+                           std::format("START refused: {}, and {} was asked for{}{}", ipc::la::ceilingText(*ceiling),
                                        display_text::formatFrequency(s.sampleRateMilliHz), reason.empty() ? "" : ": ",
                                        reason),
                            {}};
@@ -562,12 +553,11 @@ FacetAnswer LaRuntime::start(const ipc::la::StartCapture& s) {
   run->capture.num_captured_channels = run->sink.numChannels;
   run->capture.sample_limit = s.sampleLimit;
   run->capture.buffered = run->sink.buffered ? 1 : 0;
-  // WHY: Copy the values: a setProperties during the capture must not change what the capture started with.
-  run->properties = properties_;
-  run->cProperties = cValues(run->properties);
+  run->propertiesAtStart = properties_;
+  run->cProperties = cValues(run->propertiesAtStart);
   run->capture.properties = run->cProperties.empty() ? nullptr : run->cProperties.data();
   run->capture.num_properties = run->cProperties.size();
-  run->sink.properties = run->properties;
+  run->sink.properties = run->propertiesAtStart;
   if (registration_.prepare != nullptr) {
     bitoscope_reply reply;
     int status = BITOSCOPE_ERROR;
@@ -738,7 +728,7 @@ int bitoscope_ring_fill(const bitoscope_sink* sink, uint64_t* high_water_slots, 
 
 void bitoscope_fail_capture(bitoscope_sink* sink, const char* reason) {
   try {
-    if (sink == nullptr || sink->failure) return;  // WHY: the first failure stands
+    if (sink == nullptr || sink->failure) return;
     if (sdk::refusedInStart(*sink, "bitoscope_fail_capture()")) return;
     sink->begunSamples.reset();
     (void)sdk::failDelivery(*sink, reason != nullptr && reason[0] != '\0' ? reason : "driver reported failure", true);

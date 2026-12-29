@@ -30,6 +30,7 @@ namespace bitoscope::plugin {
 enum class Layout : int {
   sampleMajor = BITOSCOPE_SAMPLE_MAJOR,
   channelMajor = BITOSCOPE_CHANNEL_MAJOR,
+  packedSamples = BITOSCOPE_PACKED_SAMPLES,
 };
 
 // IMPLEMENT: The bytes your device sends: bitoscope_device_bytes's fields of the same names (bitoscope_driver.h).
@@ -126,6 +127,12 @@ struct ChannelPreset {
   std::string colorId;
 };
 
+// IMPLEMENT: A group of channels and the highest rate of a capture within it: bitoscope_rate_group's fields.
+struct RateGroup {
+  uint32_t channelMask = 0;
+  uint64_t rateCeilingMilliHz = 0;
+};
+
 // IMPLEMENT: What the host asked for: bitoscope_capture's fields. Read a property's value by its id with integer(),
 // boolean() or enumIndex(); an id your analyzer does not have reads as 0, and the SDK logs an error naming it.
 struct Capture {
@@ -183,6 +190,7 @@ struct LogicAnalyzerInfo {
   std::vector<ChannelPreset> channelPresets;
   std::string rateCeilingReason;
   uint32_t silenceLimitMs = 0;
+  std::vector<RateGroup> rateGroups;
 };
 
 class LogicAnalyzer {

@@ -44,10 +44,10 @@ class LibusbStreamTransport final : public UsbStreamTransport {
   LibusbStreamTransport& operator=(const LibusbStreamTransport&) = delete;
 
   ~LibusbStreamTransport() override {
+    resubmitCompletedFor(0);
     for (auto& t : transfers_) {
       if (inFlight(*t)) libusb_cancel_transfer(t->transfer);
     }
-    // WHY: Free nothing while a transfer is in flight: libusb writes into its buffer and calls back until then.
     while (anyInFlight()) {
       timeval tv{0, kTeardownPumpUs};
       libusb_handle_events_timeout_completed(context_, &tv, nullptr);
@@ -86,7 +86,6 @@ class LibusbStreamTransport final : public UsbStreamTransport {
       t->owner = this;
       t->index = i;
       t->size = transferBytes;
-      // WHY: libusb_dev_mem_alloc returning NULL is a normal fallback (no zero-copy memory there), not an error.
       t->buffer = libusb_dev_mem_alloc(handle_, transferBytes);
       t->deviceMemory = t->buffer != nullptr;
       if (t->buffer == nullptr) t->buffer = static_cast<unsigned char*>(std::malloc(transferBytes));
@@ -112,7 +111,6 @@ class LibusbStreamTransport final : public UsbStreamTransport {
 
   std::expected<void, UsbError> submit(uint32_t transfer) override {
     Transfer& t = *transfers_.at(transfer);
-    // WHY: Mark it in flight BEFORE submitting: its completion can come at once, on another thread handling events.
     setInFlight(t, true);
     if (const int rc = libusb_submit_transfer(t.transfer); rc != LIBUSB_SUCCESS) {
       setInFlight(t, false);
@@ -122,6 +120,11 @@ class LibusbStreamTransport final : public UsbStreamTransport {
   }
 
   void cancel(uint32_t transfer) override { libusb_cancel_transfer(transfers_.at(transfer)->transfer); }
+
+  void resubmitCompletedFor(uint32_t ms) override {
+    const std::lock_guard lock(mutex_);
+    resubmitUntilMs_ = nowMs() + ms;
+  }
 
   bool deviceIsGone() override {
     uint8_t status[2] = {};
@@ -180,13 +183,15 @@ class LibusbStreamTransport final : public UsbStreamTransport {
     bool inFlight = false;
   };
 
-  // WHY: Only queue here: libusb calls back on whichever thread handles events; the stream is the capture thread's.
   static void LIBUSB_CALL completed(libusb_transfer* transfer) {
     auto* t = static_cast<Transfer*>(transfer->user_data);
     LibusbStreamTransport& owner = *t->owner;
     const std::lock_guard lock(owner.mutex_);
+    const uint64_t now = owner.nowMs();
+    const bool again = transfer->status == LIBUSB_TRANSFER_COMPLETED && now < owner.resubmitUntilMs_;
+    if (again && libusb_submit_transfer(transfer) == LIBUSB_SUCCESS) return;
     t->inFlight = false;
-    owner.done_.push_back(transferDoneOf(t->index, transfer->status, transfer->actual_length, owner.nowMs()));
+    owner.done_.push_back(transferDoneOf(t->index, transfer->status, transfer->actual_length, now));
   }
 
   bool takeDone(std::vector<TransferDone>& done) {
@@ -237,6 +242,7 @@ class LibusbStreamTransport final : public UsbStreamTransport {
   std::vector<std::unique_ptr<Transfer>> transfers_;
   std::mutex mutex_;
   std::vector<TransferDone> done_;
+  uint64_t resubmitUntilMs_ = 0;
 };
 
 }

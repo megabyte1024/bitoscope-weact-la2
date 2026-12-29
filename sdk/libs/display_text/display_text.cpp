@@ -73,7 +73,6 @@ std::vector<Abbreviation>& table() {
   return live;
 }
 
-// WHY: Non-ASCII bytes are word bytes, so UTF-8 text is never split inside a character.
 constexpr bool isWordByte(char c) {
   const auto u = static_cast<unsigned char>(c);
   return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || u >= 0x80;
@@ -98,7 +97,6 @@ bool isAllUpper(std::string_view word) {
 
 std::string_view shownOf(const Abbreviation& entry) { return entry.shown.empty() ? entry.upper : entry.shown; }
 
-// WHY: Called with the table locked, so `each` must not convert anything itself (deadlock).
 template <typename Each>
 std::string overWords(std::string_view text, Each each) {
   std::string out;

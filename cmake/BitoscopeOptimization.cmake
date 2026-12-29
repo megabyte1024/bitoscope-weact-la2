@@ -3,14 +3,12 @@
 option(BITOSCOPE_LTO "Link-time optimization of Release builds with GCC" ON)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  # WHY: CMake's -flto=auto runs a job per logical CPU outside the job pool; one partition keeps -flto=1 silent.
   foreach(_bitoscope_lto_lang C CXX)
     set(CMAKE_${_bitoscope_lto_lang}_COMPILE_OPTIONS_IPO -flto=1 -flto-partition=one -fno-fat-lto-objects)
   endforeach()
 endif()
 
 set(BITOSCOPE_PROCESSOR_LEVEL "")
-# WHY: MSVC has no option for this level: its own code stays SSE2, intrinsics up to SSE4.2 are used without check.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   set(BITOSCOPE_PROCESSOR_LEVEL -march=x86-64-v2)
 endif()
@@ -36,7 +34,6 @@ function(bitoscope_optimize_own_targets dir)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       continue()
     endif()
-    # WHY: Without it a kernel's speed depends on where its loops land: a 16-byte shift made LZ4 up to 2x slower.
     set(alignment -falign-functions=64 -falign-loops=64)
     target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:${alignment}>")
     target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:${alignment}>")
@@ -44,7 +41,6 @@ function(bitoscope_optimize_own_targets dir)
     if(BITOSCOPE_LTO AND lto STREQUAL "lto-NOTFOUND")
       set_target_properties(${target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     elseif(NOT BITOSCOPE_LTO)
-      # WHY: Deps hold Cap'n Proto as LTO objects: without -fno-lto GCC runs LTO on them at link time and warns.
       target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:-fno-lto>")
     endif()
   endforeach()

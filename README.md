@@ -33,7 +33,8 @@ the analyzer's high/low threshold follows it (`-c samplerate=20m:input_level=1.8
 continuously; when the host cannot keep up, it stops and the capture fails without saving anything.
 
 Tested on Linux: both firmwares over USB 2.0 High Speed and USB 3 SuperSpeed.
-Windows is not tested yet.
+Tested on Windows 11: the open source firmware over USB 3 SuperSpeed with the WinUSB driver, at every sample rate, without
+a signal on the inputs. WeAct firmware and USB 2.0 are not tested on Windows yet.
 
 ## Prerequisites
 
@@ -51,10 +52,10 @@ On Debian-based distributions:
 
 ```sh
 sudo apt install build-essential cmake git pkg-config libusb-1.0-0-dev
-cmake --version
 ```
 
-If the `cmake` package is older than 3.30, install a newer one from https://cmake.org/download/.
+KDE neon's own CMake is new enough; Ubuntu 24.04's own `cmake` package (3.28) is not: there leave `cmake` out of this command,
+or it is found first, and install a newer one, for example with `sudo snap install cmake --classic`.
 
 ### Windows
 
@@ -88,10 +89,22 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.c
 cmake --build build --config Release
 ```
 
-The driver is `build/drivers/weact_la2` (`build\drivers\Release\weact_la2.exe` on Windows). Copy it into the `drivers` folder beside `bitoscope_cli` and `bitoscope_gui`,
-or pass the folder:
+The driver is `build/drivers/weact_la2` (`build\drivers\Release\weact_la2.exe` on Windows, with `libusb-1.0.dll` beside it).
 
+## Install
+
+bitoscope looks for drivers in the `drivers/` folder next to `bitoscope_gui` and `bitoscope_cli`. Copy the driver there (on
+Windows together with `libusb-1.0.dll`), or let CMake do it by passing the folder that holds `bitoscope_gui` as the prefix:
+
+```sh
+cmake --install build --prefix /path/to/bitoscope_gui_folder
 ```
+
+On Windows add `--config Release`.
+
+The command-line program can also use the driver where it was built:
+
+```sh
 bitoscope_cli --driver-dir build/drivers --list-devices
 bitoscope_cli --driver-dir build/drivers -C 0-7 -c samplerate=40m --samples 40m -o capture.h5
 ```

@@ -3,8 +3,10 @@
  */
 
 #include "numbers_as_text.h"
+#include "magnitude.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <format>
 #include <limits>
@@ -67,11 +69,10 @@ std::string withThousands(std::uint64_t value) {
 
 std::string withThousandsSigned(std::int64_t value) {
   if (value >= 0) return withThousands(static_cast<std::uint64_t>(value));
-  return std::format("-{}", withThousands(0 - static_cast<std::uint64_t>(value)));
+  return std::format("-{}", withThousands(magnitudeOf(value)));
 }
 
 std::string formatFixed(std::uint64_t value, unsigned decimals) {
-  // WHY: Format from decimal text, not by dividing by 10^decimals: that overflows past 19 decimals.
   std::string digits = std::to_string(value);
   if (digits.size() <= decimals) {
     digits.insert(0, decimals + 1 - digits.size(), '0');
@@ -167,8 +168,7 @@ std::string formatTime(std::uint64_t picoseconds) {
 
 std::string formatTimePs(std::int64_t picoseconds) {
   if (picoseconds >= 0) return formatTime(static_cast<std::uint64_t>(picoseconds));
-  // WHY: Negate in uint64_t arithmetic: negating INT64_MIN as signed is undefined behaviour.
-  return std::format("-{}", formatTime(0 - static_cast<std::uint64_t>(picoseconds)));
+  return std::format("-{}", formatTime(magnitudeOf(picoseconds)));
 }
 
 std::string formatExpectedTime(std::uint32_t seconds) {
@@ -176,6 +176,22 @@ std::string formatExpectedTime(std::uint32_t seconds) {
   if (seconds <= kLongestInSeconds) return std::format("{} s", seconds);
   const std::uint64_t minutes = (std::uint64_t{seconds} + 59) / 60;
   return std::format("{} min", withThousands(minutes));
+}
+
+std::string channelNumbers(std::uint32_t channelMask) {
+  std::string text;
+  for (std::uint64_t left = channelMask; left != 0;) {
+    const int first = std::countr_zero(left);
+    const int end = first + std::countr_one(left >> first);
+    const std::string run = end - first == 1 ? std::to_string(first) : std::format("{}-{}", first, end - 1);
+    text += std::format("{}{}", text.empty() ? "" : ", ", run);
+    left = left >> end << end;
+  }
+  return text;
+}
+
+std::string channelsText(std::uint32_t channelMask) {
+  return std::format("channel{} {}", std::has_single_bit(channelMask) ? "" : "s", channelNumbers(channelMask));
 }
 
 std::expected<TypedNumber, std::string> readNumber(std::string_view text, std::string_view name) {

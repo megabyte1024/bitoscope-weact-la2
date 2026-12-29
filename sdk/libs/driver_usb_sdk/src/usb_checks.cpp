@@ -96,8 +96,8 @@ UsbCheck checkUsbOnLinux(const FoundUsbDevice& device, const LinuxUsbCheckSeams&
           std::format("interface {} bound to kernel driver {}", device.interfaceNumber, driver)};
 }
 
-std::expected<UsbStrings, std::string> linuxUsbStrings(const std::filesystem::path& sysfsDevices,
-                                                       const UsbDeviceRecord& record) {
+std::expected<UsbStrings, std::string> usbStringsWithoutAskingDevice(const std::filesystem::path& sysfsDevices,
+                                                                     const UsbDeviceRecord& record) {
   const std::filesystem::path device = sysfsDevices / usbPortPath(record.bus, record.ports);
   std::error_code error;
   if (!std::filesystem::is_directory(device, error)) {

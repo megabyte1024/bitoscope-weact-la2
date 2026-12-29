@@ -63,7 +63,6 @@ std::string usbSubject(const UsbPlace& place) {
 UsbOpenFailure usbOpenFailureOf(const UsbCall& call, const UsbPlace& place, const UsbPlatformRules& rules) {
   const std::string subject = usbSubject(place);
   if (call.kind == UsbCallKind::access) {
-    // WHY: WinUSB opens are exclusive, so access refused there means another program holds the device.
     if (rules.open == UsbOpenKind::exclusive) {
       return refused(UsbRefusal::busy, std::format("{} is open in another program", subject), call);
     }

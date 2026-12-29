@@ -40,7 +40,6 @@ struct ObjectPath {
   char text[kMaxNameLength + 2] = {};
 };
 
-// WHY: Built without allocating: BulkRing::removeNames() is noexcept and uses it.
 ObjectPath objectPath(std::string_view name) {
   ObjectPath path;
   path.text[0] = '/';
@@ -64,8 +63,9 @@ std::string sizeText(uint64_t bytes) {
 
 std::optional<uint64_t> freeSharedMemory(int fd) {
   struct statvfs space {};
-  // WHY: A tmpfs without size limit says 0 blocks in all; its 0 free blocks do not mean that it is full.
-  if (::fstatvfs(fd, &space) != 0 || space.f_blocks == 0) return std::nullopt;
+  if (::fstatvfs(fd, &space) != 0) return std::nullopt;
+  const bool has_no_size_limit = space.f_blocks == 0;
+  if (has_no_size_limit) return std::nullopt;
   return uint64_t{space.f_bavail} * space.f_frsize;
 }
 
@@ -79,9 +79,7 @@ std::expected<void, std::string> reserve(int fd, uint64_t bytes) {
                                        "larger (container: option --shm-size) or choose smaller ring",
                                        sizeText(free), sizeText(bytes)));
   };
-  // WHY: Ask for room before reserving: posix_fallocate() alone takes all shared memory from others before it fails.
-  if (const auto free = lacksRoom()) return refusal(*free);
-  // WHY: Without reserved pages a later write to the ring ends its writer with SIGBUS when shared memory has run out.
+  if (const auto left_to_others = lacksRoom()) return refusal(*left_to_others);
   int error = 0;
   do {
     error = ::posix_fallocate(fd, 0, static_cast<off_t>(bytes));
@@ -208,7 +206,6 @@ void WakeObject::signal() const noexcept { ::sem_post(static_cast<sem_t*>(handle
 WakeObject::Wait WakeObject::wait(uint64_t timeout_ms) const noexcept {
   sem_t* sem = static_cast<sem_t*>(handle_.get());
 #if defined(__APPLE__)
-  // WHY: macOS has no sem_timedwait: poll sem_trywait every 50 us until the timeout.
   const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   for (;;) {
     if (::sem_trywait(sem) == 0) {
@@ -223,7 +220,6 @@ WakeObject::Wait WakeObject::wait(uint64_t timeout_ms) const noexcept {
     std::this_thread::sleep_for(kSemaphorePollInterval);
   }
 #else
-  // WHY: sem_timedwait's deadline is on CLOCK_REALTIME: a wall-clock step lengthens or shortens one wait.
   timespec until{};
   if (::clock_gettime(CLOCK_REALTIME, &until) != 0) {
     return Wait::Failed;

@@ -62,7 +62,6 @@ const bitoscope_property_value* valueNamed(const bitoscope_capture* capture, con
 
 bool empty(const char* text) { return text == nullptr || text[0] == '\0'; }
 
-// WHY: Copy only `size` bytes of a caller's struct: a driver built against an older header passes a shorter one.
 template <typename T>
 T copiedFromPossiblyShorterStruct(const T* from, size_t size) {
   T out{};
@@ -95,6 +94,39 @@ std::expected<std::vector<uint64_t>, std::string> rateCeilings(const bitoscope_l
                                          "no rate",
                                          i + 1, formatFrequency(out[i]), formatFrequency(lowest), i + 1));
     }
+  }
+  return out;
+}
+
+std::expected<std::vector<ipc::la::RateGroup>, std::string> rateGroups(const bitoscope_logic_analyzer& la,
+                                                                       const std::vector<uint64_t>& rates) {
+  using bitoscope::display_text::channelsText;
+  using bitoscope::display_text::formatFrequency;
+  std::vector<ipc::la::RateGroup> out;
+  if (la.num_rate_groups == 0) return out;
+  if (la.rate_groups == nullptr) return std::unexpected(std::string("rate groups missing"));
+  const uint64_t lowest = *std::min_element(rates.begin(), rates.end());
+  const uint32_t every = sdk::everyChannel(la.num_channels);
+  for (size_t i = 0; i < la.num_rate_groups; ++i) {
+    const ipc::la::RateGroup group{la.rate_groups[i].channel_mask, la.rate_groups[i].rate_ceiling_milli_hz};
+    if (group.channelMask == 0) return std::unexpected(std::format("rate group {} has no channel", i + 1));
+    if ((group.channelMask & ~every) != 0) {
+      return std::unexpected(std::format("rate group of {}, but this logic analyzer has channels 0 to {}",
+                                         channelsText(group.channelMask), la.num_channels - 1));
+    }
+    if (std::ranges::contains(out, group.channelMask, &ipc::la::RateGroup::channelMask)) {
+      return std::unexpected(std::format("two rate groups of {}", channelsText(group.channelMask)));
+    }
+    if (group.rateCeilingMilliHz < lowest) {
+      return std::unexpected(std::format("rate ceiling of {}, {}, is below lowest rate, {}: no rate would be left",
+                                         channelsText(group.channelMask), formatFrequency(group.rateCeilingMilliHz),
+                                         formatFrequency(lowest)));
+    }
+    out.push_back(group);
+  }
+  if (!std::ranges::contains(out, every, &ipc::la::RateGroup::channelMask)) {
+    return std::unexpected(std::format("no rate group holds all channels, 0 to {}: capture on all of them would have no "
+                                       "rate", la.num_channels - 1));
   }
   return out;
 }
@@ -213,14 +245,13 @@ int bitoscope_run_driver_sized(int argc, char** argv, const bitoscope_driver* dr
     const bitoscope_driver described = copiedFromPossiblyShorterStruct(driver, driver_size);
     std::vector<std::string> args;
     for (int i = 1; argv != nullptr && i < argc; ++i) args.emplace_back(argv[i] != nullptr ? argv[i] : "");
-    // WHY: Take stdin and stdout for the protocol BEFORE any driver code runs, so a stray printf cannot corrupt it.
     auto stdio = sdk::takeStdio(2);
     if (!stdio) {
       std::fprintf(stderr, "bitoscope driver: cannot take stdin and stdout for host: %s\n", stdio.error().c_str());
       return sdk::kExitFailed;
     }
     sdk::DriverRunOptions options;
-    options.endProcess = &sdk::endThisProcessWith;
+    options.endProcess = &sdk::endThisProcessWithoutCleanup;
     return sdk::runDriver(args, *stdio->in, *stdio->out, described, options);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "bitoscope driver: %s\n", e.what());
@@ -375,6 +406,9 @@ int bitoscope_add_logic_analyzer_sized(bitoscope_device* device, const bitoscope
     auto ceilings = rateCeilings(la, registration.sampleRatesMilliHz);
     if (!ceilings) return refused(reply, where + ceilings.error());
     registration.rateCeilingsMilliHz = std::move(*ceilings);
+    auto groups = rateGroups(la, registration.sampleRatesMilliHz);
+    if (!groups) return refused(reply, where + groups.error());
+    registration.rateGroups = std::move(*groups);
     auto presets = channelPresets(la);
     if (!presets) return refused(reply, where + presets.error());
     auto tree = sdk::propertyTreeOf(la.properties, la.num_properties);
@@ -384,6 +418,7 @@ int bitoscope_add_logic_analyzer_sized(bitoscope_device* device, const bitoscope
     described.supportedSampleRatesMilliHz = registration.sampleRatesMilliHz;
     described.bulkRing = true;
     described.rateCeilingsMilliHz = registration.rateCeilingsMilliHz;
+    described.rateGroups = registration.rateGroups;
     const auto& rates = registration.sampleRatesMilliHz;
     described.defaultSampleRateMilliHz =
         std::find(rates.begin(), rates.end(), la.default_sample_rate_milli_hz) != rates.end()
@@ -539,7 +574,6 @@ uint32_t bitoscope_property_enum_index(const bitoscope_capture* capture, const c
 void bitoscope_device_gone(bitoscope_sink* sink, const char* reason) {
   try {
     const std::string why = reason != nullptr && reason[0] != '\0' ? reason : "device is gone";
-    // WHY: Tell the host the device is gone BEFORE the ring fails, so a host reading the ring does not retry a start.
     if (auto sent = sdk::sendDeviceLost(why); !sent) {
       sdk::logLine(ipc::LogLevel::warning, std::format("host could not be told that device is gone: {}", sent.error()));
     }

@@ -23,7 +23,9 @@
 
 #include "block_keeper.h"
 #include "data_gap_watch.h"
+#include "delivery_lag.h"
 #include "numbers_as_text.h"
+#include "saturating_math.h"
 #include "sink_facts.h"
 #include "usb_device_api.h"
 #include "usb_stream_properties.h"
@@ -38,8 +40,6 @@ namespace {
 constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
 constexpr size_t kRecentStatuses = 8;
 constexpr std::string_view kCompletedName = "LIBUSB_TRANSFER_COMPLETED";
-
-uint64_t saturatingMul(uint64_t a, uint64_t b) { return b != 0 && a > kMax / b ? kMax : a * b; }
 
 uint64_t ceilDiv(uint64_t a, uint64_t b) { return a / b + (a % b != 0 ? 1 : 0); }
 
@@ -71,12 +71,13 @@ struct Settings {
   bool drain = false;
   bool rawIo = false;
   bool waitForRoom = false;
+  bool stopWhileReading = false;
   std::optional<uint64_t> silenceLimitMs;
   uint64_t lagLimitBytes = 0;
+  uint64_t wantedBytes = kMax;
   uint64_t bytesPerSecond = 0;
   bitoscope_usb_started_fn started = nullptr;
   const DeviceByteCompactor* compactor = nullptr;
-  bitoscope_usb_stop_fn stop = nullptr;
   bitoscope_usb_stalled_fn stalled = nullptr;
   bitoscope_usb_deliver_fn deliver = nullptr;
   void* user = nullptr;
@@ -179,11 +180,15 @@ std::expected<Settings, std::string> settingsFor(const SinkStreamFacts& facts, c
     s.silenceLimitMs = defaultSilenceLimitMs(s.transferBytes, facts.rateMilliHz, s.unitBytes, s.unitSamples);
   }
   s.lagLimitBytes = facts.buffered ? 0 : stream.lag_limit_bytes;
+  if (facts.samplesToLimit) {
+    const uint64_t bytes = saturatingMul(ceilDiv(*facts.samplesToLimit, s.unitSamples), s.unitBytes);
+    s.wantedBytes = s.prerollBytes + (std::min)(bytes, kMax - s.prerollBytes);
+  }
   s.drain = stream.drain != 0;
   s.rawIo = stream.raw_io != 0;
   s.waitForRoom = stream.wait_for_room != 0;
+  s.stopWhileReading = stream.stop_while_reading != 0;
   s.started = stream.started;
-  s.stop = stream.stop;
   s.stalled = stream.stalled;
   s.deliver = stream.deliver;
   s.user = stream.user;
@@ -195,48 +200,30 @@ std::expected<Settings, std::string> settingsFor(const SinkStreamFacts& facts, c
   return s;
 }
 
-class DeliveryLag {
+class DeviceStop {
  public:
-  DeliveryLag(uint64_t bytesPerSecond, uint64_t limitBytes)
-      : bytesPerSecond_(bytesPerSecond), limitBytes_(limitBytes) {}
+  explicit DeviceStop(const bitoscope_usb_stream& stream) : stream_(stream) {}
 
-  std::optional<uint64_t> onDelivered(uint64_t nowMs, uint64_t deliveredBytes) {
-    if (bytesPerSecond_ == 0 || limitBytes_ == 0) return std::nullopt;
-    const bool first = !started_;
-    if (first) {
-      started_ = true;
-      startMs_ = nowMs;
+  void call() const {
+    if (stream_.stop == nullptr) return;
+    std::string why;
+    try {
+      if (stream_.stop(stream_.user) == BITOSCOPE_OK) return;
+    } catch (const std::exception& e) {
+      why = std::format(": stop threw: {}", e.what());
+    } catch (...) {
+      why = ": stop threw";
     }
-    const auto produced = static_cast<int64_t>(saturatingMul(nowMs - startMs_, bytesPerSecond_) / 1000);
-    const int64_t behind = produced - static_cast<int64_t>(deliveredBytes);
-    if (first || behind <= inTimeAt(nowMs)) {
-      inTimeBehind_ = behind;
-      inTimeMs_ = nowMs;
-    }
-    lagBytes_ = static_cast<uint64_t>(behind - inTimeAt(nowMs));
-    if (lagBytes_ >= limitBytes_) return lagBytes_;
-    return std::nullopt;
+    plugin::log(LogLevel::warning, "{} stop failed{}", deviceNameOr(stream_.device_name), why);
   }
 
-  uint64_t lagMs() const { return bytesPerSecond_ == 0 ? 0 : saturatingMul(lagBytes_, 1000) / bytesPerSecond_; }
+  void callOnceAtEnd() {
+    if (!std::exchange(calledAtEnd_, true)) call();
+  }
 
  private:
-  static constexpr uint64_t kClockTolerancePpm = 500;
-
-  // WHY: Creeps up as fast as a slow device clock may drift: over an hour that drift exceeds any limit.
-  int64_t inTimeAt(uint64_t nowMs) const {
-    constexpr uint64_t kPpmMsPerSecond = 1'000'000'000;
-    const uint64_t drift = saturatingMul(nowMs - inTimeMs_, bytesPerSecond_ * kClockTolerancePpm) / kPpmMsPerSecond;
-    return inTimeBehind_ + static_cast<int64_t>(drift);
-  }
-
-  uint64_t bytesPerSecond_;
-  uint64_t limitBytes_;
-  bool started_ = false;
-  uint64_t startMs_ = 0;
-  int64_t inTimeBehind_ = 0;
-  uint64_t inTimeMs_ = 0;
-  uint64_t lagBytes_ = 0;
+  const bitoscope_usb_stream& stream_;
+  bool calledAtEnd_ = false;
 };
 
 class RecentStatuses {
@@ -278,14 +265,15 @@ class RecentStatuses {
 
 class UsbStreamRun {
  public:
-  UsbStreamRun(bitoscope_sink* sink, const Settings& settings, UsbStreamTransports& transports,
+  UsbStreamRun(bitoscope_sink* sink, const Settings& settings, DeviceStop& stop, UsbStreamTransports& transports,
                std::unique_ptr<UsbStreamTransport> transport)
       : sink_(sink),
         s_(settings),
+        stop_(stop),
         transports_(transports),
         t_(std::move(transport)),
         prerollLeft_(settings.prerollBytes),
-        lag_(settings.bytesPerSecond, settings.lagLimitBytes) {
+        lag_(settings.bytesPerSecond, settings.lagLimitBytes, settings.wantedBytes) {
     if (!s_.resend) return;
     keeper_.emplace(s_.resend->blockBytes, [this](std::span<const uint8_t> block, uint64_t number) {
       return s_.resend->check(s_.user, block.data(), number) == BITOSCOPE_OK;
@@ -297,33 +285,13 @@ class UsbStreamRun {
   }
 
   int run() {
-    if (s_.resend) agreeOnKeptBytes();
-    if (end_ == End::none && s_.drain) drain();
-    if (end_ == End::none) startTransfers();
-    if (end_ == End::none && s_.started != nullptr && s_.started(s_.user) != BITOSCOPE_OK) {
-      fail(std::format("{} start failed", s_.deviceName));
+    try {
+      stream();
+    } catch (...) {
+      stopWhileReading();
+      throw;
     }
-    lastActivityMs_ = t_->nowMs();
-    lastLoopMs_ = lastActivityMs_;
-    lastDataMs_ = lastActivityMs_;
-    if (s_.resend) gaps_.emplace(lastActivityMs_, dataGapReportOverMs(s_.transferBytes, s_.bytesPerSecond), t_->threadCpu());
-    while (end_ == End::none) {
-      if (bitoscope_stopping(sink_) != 0) {
-        end_ = End::done;
-        break;
-      }
-      done_.clear();
-      const uint64_t waitFromMs = t_->nowMs();
-      t_->waitForCompletions(kStreamPollMs, done_);
-      const uint64_t now = t_->nowMs();
-      if (gaps_) gaps_->waited(now - waitFromMs);
-      if (now > lastLoopMs_ + kLoopPausedMs) lastActivityMs_ += now - lastLoopMs_;
-      lastLoopMs_ = now;
-      for (const TransferDone& d : done_) markDone(d, now);
-      if (gaps_) reportDataGaps(now);
-      processInOrder(now);
-      if (end_ == End::none) checkStall(now);
-    }
+    stopWhileReading();
     cancelAndWait();
     switch (end_) {
       case End::done:
@@ -346,6 +314,39 @@ class UsbStreamRun {
     TransferStatus status = TransferStatus::completed;
     uint64_t bytes = 0;
   };
+
+  void stream() {
+    if (s_.resend) agreeOnKeptBytes();
+    if (end_ == End::none && s_.drain) drain();
+    if (end_ == End::none) startTransfers();
+    lag_.nothingArrivedUntil(t_->nowMs());
+    if (end_ == End::none && s_.started != nullptr && s_.started(s_.user) != BITOSCOPE_OK) {
+      fail(std::format("{} start failed", s_.deviceName));
+    }
+    lastActivityMs_ = t_->nowMs();
+    lastLoopMs_ = lastActivityMs_;
+    lastDataMs_ = lastActivityMs_;
+    if (s_.resend) gaps_.emplace(lastActivityMs_, dataGapReportOverMs(s_.transferBytes, s_.bytesPerSecond), t_->threadCpu());
+    while (end_ == End::none) {
+      if (bitoscope_stopping(sink_) != 0) {
+        end_ = End::done;
+        break;
+      }
+      done_.clear();
+      const uint64_t waitFromMs = t_->nowMs();
+      t_->waitForCompletions(kStreamPollMs, done_);
+      if (lag_.isChecked()) takeAllCompleted();
+      const uint64_t now = t_->nowMs();
+      if (gaps_) gaps_->waited(now - waitFromMs);
+      if (now > lastLoopMs_ + kLoopPausedMs) lastActivityMs_ += now - lastLoopMs_;
+      lastLoopMs_ = now;
+      for (const TransferDone& d : done_) markDone(d, now);
+      if (gaps_) reportDataGaps(now);
+      if (lag_.isChecked()) checkLag(now);
+      processInOrder();
+      if (end_ == End::none) checkStall(now);
+    }
+  }
 
   std::string place() const {
     if (s_.deliver != nullptr) return std::format("byte {} of USB stream", withThousands(deliveredBytes_));
@@ -383,10 +384,9 @@ class UsbStreamRun {
 
   void drain() {
     std::vector<uint8_t> scratch(kDrainReadBytes);
+    uint32_t fullReadsInARow = 0;
     uint64_t thrownAway = 0;
-    if (s_.stop != nullptr && s_.stop(s_.user) != BITOSCOPE_OK) {
-      plugin::log(LogLevel::warning, "{} stop failed", s_.deviceName);
-    }
+    stop_.call();
     const uint64_t startMs = t_->nowMs();
     for (;;) {
       const auto read = t_->readNow(scratch, kDrainReadTimeoutMs);
@@ -410,15 +410,26 @@ class UsbStreamRun {
                          withThousands(thrownAway), withThousands(elapsedMs)));
         return;
       }
+      const bool full = *read == scratch.size();
+      fullReadsInARow = full ? fullReadsInARow + 1 : 0;
+      if (!full) scratch.resize(kDrainReadBytes);
+      if (fullReadsInARow >= kFullDrainReadsBeforeLarger) {
+        scratch.resize((std::min)(2 * scratch.size(), size_t{kLargestDrainReadBytes}));
+      }
     }
   }
 
-  void startTransfers() {
+  bool allocateTransfers() {
     if (auto allocated = t_->allocate(s_.transfers, s_.transferBytes, s_.rawIo); !allocated) {
       fail(std::format("USB transfers could not be set up: {}", allocated.error()));
-      return;
+      return false;
     }
     slots_.assign(s_.transfers, Slot{});
+    return true;
+  }
+
+  void startTransfers() {
+    if (!allocateTransfers()) return;
     for (uint32_t i = 0; i < s_.transfers; ++i) {
       if (!submit(i)) return;
     }
@@ -426,31 +437,65 @@ class UsbStreamRun {
                 withThousands(s_.transfers), withThousands(s_.transferBytes / 1024), hexByte(s_.endpoint));
   }
 
-  bool submit(uint32_t transfer) {
-    if (auto submitted = t_->submit(transfer); !submitted) {
-      if (submitted.error().noDevice) {
-        goneBeforeStart(submitted.error().name);
-      } else {
-        fail(std::format("USB transfer could not be queued: {}", submitted.error().name));
-      }
-      return false;
-    }
+  std::expected<void, UsbError> putInFlight(uint32_t transfer) {
+    auto submitted = t_->submit(transfer);
+    if (!submitted) return submitted;
     slots_[transfer].inFlight = true;
     ++inFlight_;
     order_.push_back(transfer);
-    return true;
+    return submitted;
+  }
+
+  Slot& tookBack(uint32_t transfer) {
+    slots_[transfer].inFlight = false;
+    --inFlight_;
+    return slots_[transfer];
+  }
+
+  bool submit(uint32_t transfer) {
+    const auto submitted = putInFlight(transfer);
+    if (submitted) return true;
+    if (submitted.error().noDevice) {
+      goneBeforeStart(submitted.error().name);
+    } else {
+      fail(std::format("USB transfer could not be queued: {}", submitted.error().name));
+    }
+    return false;
   }
 
   void markDone(const TransferDone& d, uint64_t now) {
-    Slot& slot = slots_[d.transfer];
-    slot.inFlight = false;
-    --inFlight_;
+    Slot& slot = tookBack(d.transfer);
     slot.done = true;
     slot.status = d.status;
     slot.bytes = d.bytes;
     lastActivityMs_ = now;
-    if (d.status == TransferStatus::completed) lastDataMs_ = now;
+    if (d.status == TransferStatus::completed) {
+      lastDataMs_ = now;
+      arrivedBytes_ += d.bytes;
+    }
     if (gaps_) gaps_->completed(d.completedAtMs.value_or(now));
+  }
+
+  void takeAllCompleted() {
+    for (size_t taken = 0; taken < done_.size();) {
+      taken = done_.size();
+      t_->waitForCompletions(0, done_);
+    }
+  }
+
+  void checkLag(uint64_t now) {
+    if (arrivedBytes_ == 0) {
+      lag_.nothingArrivedUntil(now);
+      return;
+    }
+    const auto failed = [](const TransferDone& d) { return d.status != TransferStatus::completed; };
+    if (done_.empty() || std::ranges::any_of(done_, failed)) return;
+    const auto lag = lag_.onArrival(now, arrivedBytes_, inFlight_ == 0);
+    if (!lag) return;
+    const std::string reason = std::format("delivery fell {} ({} ms) behind sampling; device may drop data",
+                                           sizeText(*lag), withThousands(lag_.lagMs()));
+    plugin::log(LogLevel::error, "{}{}", reason, afterDelivered());
+    fail(reason);
   }
 
   void reportDataGaps(uint64_t now) {
@@ -465,17 +510,16 @@ class UsbStreamRun {
     }
   }
 
-  // WHY: Deliver in submission order: the device filled the transfers in that order, whatever order they complete in.
-  void processInOrder(uint64_t now) {
+  void processInOrder() {
     while (end_ == End::none && !order_.empty() && slots_[order_.front()].done) {
       const uint32_t transfer = order_.front();
       order_.pop_front();
       slots_[transfer].done = false;
-      handle(transfer, slots_[transfer].status, slots_[transfer].bytes, now);
+      handle(transfer, slots_[transfer].status, slots_[transfer].bytes);
     }
   }
 
-  void handle(uint32_t transfer, TransferStatus status, uint64_t bytes, uint64_t now) {
+  void handle(uint32_t transfer, TransferStatus status, uint64_t bytes) {
     if (status != TransferStatus::completed && s_.resend) {
       const std::string name(transferStatusName(status));
       recent_.remember(name);
@@ -498,16 +542,6 @@ class UsbStreamRun {
       plugin::log(LogLevel::error, "USB transfer ended with {} carrying {} bytes{}", name, withThousands(bytes),
                   afterDelivered());
       fail(std::format("USB transfer ended with {}; stream lost from {}", name, place()));
-      return;
-    }
-    streamBytes_ += bytes;
-    // WHY: The transfer that shows the lag is not delivered: data may already be missing before it.
-    if (const auto lag = lag_.onDelivered(now, streamBytes_)) {
-      recent_.remember(kCompletedName);
-      const std::string reason = std::format("delivery fell {} ({} ms) behind sampling; device may drop data",
-                                             sizeText(*lag), withThousands(lag_.lagMs()));
-      plugin::log(LogLevel::error, "{}{}", reason, afterDelivered());
-      fail(reason);
       return;
     }
     if (s_.resend) {
@@ -731,11 +765,7 @@ class UsbStreamRun {
 
   std::optional<std::string> submitAll() {
     for (uint32_t i = 0; i < s_.transfers; ++i) {
-      auto submitted = t_->submit(i);
-      if (!submitted) return submitted.error().name;
-      slots_[i].inFlight = true;
-      ++inFlight_;
-      order_.push_back(i);
+      if (const auto submitted = putInFlight(i); !submitted) return submitted.error().name;
     }
     return std::nullopt;
   }
@@ -751,6 +781,7 @@ class UsbStreamRun {
     plugin::log(LogLevel::info, "{} left USB at block {} ({}); waiting up to {} ms for it to come back", s_.deviceName,
                 withThousands(held), usbName, limit);
     t_.reset();
+    slots_.clear();
     for (;;) {
       if (bitoscope_stopping(sink_) != 0) {
         end_ = End::done;
@@ -782,23 +813,17 @@ class UsbStreamRun {
       fail(std::format("{} came back but cannot stream samples", s_.deviceName));
       return false;
     }
-    if (auto allocated = t_->allocate(s_.transfers, s_.transferBytes, s_.rawIo); !allocated) {
-      fail(std::format("USB transfers could not be set up: {}", allocated.error()));
-      return false;
-    }
+    if (!allocateTransfers()) return false;
     plugin::log(LogLevel::info, "{} back after {} ms", s_.deviceName, withThousands(transports_.nowMs() - brokeAtMs));
     return true;
   }
 
   void resubmit(uint32_t transfer, uint64_t bytes) {
     const uint64_t submitAtMs = t_->nowMs();
-    auto submitted = t_->submit(transfer);
+    const auto submitted = putInFlight(transfer);
     if (gaps_) gaps_->resubmitted(t_->nowMs() - submitAtMs);
     if (submitted) {
       recent_.remember(kCompletedName);
-      slots_[transfer].inFlight = true;
-      ++inFlight_;
-      order_.push_back(transfer);
       return;
     }
     recent_.remember(submitted.error().name);
@@ -818,7 +843,6 @@ class UsbStreamRun {
 
   Room roomOf() const { return s_.compactor != nullptr ? Room::capturedBytes : Room::deviceBytes; }
 
-  // WHY: Cut only at whole units: a cut inside one would shift every channel after it.
   void deliver(std::span<const uint8_t> data) {
     if (s_.deliver != nullptr) {
       if (data.empty() || end_ != End::none) return;
@@ -916,23 +940,36 @@ class UsbStreamRun {
     fail(std::format("no USB transfer completed in {} ms, {} in flight; last: {}", silentMs, flying, recent));
   }
 
-  // WHY: Return only when every transfer came back: libusb writes into its buffer until its completion arrives.
+  void stopWhileReading() {
+    if (!s_.stopWhileReading || end_ == End::gone) return;
+    const bool reads = !slots_.empty();
+    if (reads) {
+      t_->resubmitCompletedFor(kResubmitWhileStoppingMs);
+      throwAwayCompleted(0);
+      for (uint32_t i = 0; i < slots_.size(); ++i) {
+        if (!slots_[i].inFlight) (void)putInFlight(i);
+      }
+    }
+    stop_.callOnceAtEnd();
+    if (reads) t_->resubmitCompletedFor(0);
+  }
+
+  void throwAwayCompleted(uint32_t timeoutMs) {
+    done_.clear();
+    t_->waitForCompletions(timeoutMs, done_);
+    for (const TransferDone& d : done_) tookBack(d.transfer);
+  }
+
   void cancelAndWait() {
     for (uint32_t i = 0; i < slots_.size(); ++i) {
       if (slots_[i].inFlight) t_->cancel(i);
     }
-    while (inFlight_ > 0) {
-      done_.clear();
-      t_->waitForCompletions(kStreamPollMs, done_);
-      for (const TransferDone& d : done_) {
-        slots_[d.transfer].inFlight = false;
-        --inFlight_;
-      }
-    }
+    while (inFlight_ > 0) throwAwayCompleted(kStreamPollMs);
   }
 
   bitoscope_sink* sink_;
   const Settings& s_;
+  DeviceStop& stop_;
   UsbStreamTransports& transports_;
   std::unique_ptr<UsbStreamTransport> t_;
   std::vector<Slot> slots_;
@@ -944,7 +981,7 @@ class UsbStreamRun {
   End end_ = End::none;
   uint64_t delivered_ = 0;
   uint64_t deliveredBytes_ = 0;
-  uint64_t streamBytes_ = 0;
+  uint64_t arrivedBytes_ = 0;
   uint64_t prerollLeft_ = 0;
   uint64_t lastActivityMs_ = 0;
   uint64_t lastLoopMs_ = 0;
@@ -962,7 +999,6 @@ class UsbStreamRun {
   uint64_t stuckSinceMs_ = 0;
 };
 
-// WHY: Copy only `size` bytes of a caller's struct: a driver built against an older header passes a shorter one.
 template <typename T>
 T copiedFromPossiblyShorterStruct(const T* from, size_t size) {
   T out{};
@@ -976,14 +1012,9 @@ bool refusedInStart(const bitoscope_sink& sink) {
   return true;
 }
 
-void stopDevice(const bitoscope_usb_stream& stream) {
-  if (stream.stop == nullptr || stream.stop(stream.user) == BITOSCOPE_OK) return;
-  plugin::log(LogLevel::warning, "{} stop failed", deviceNameOr(stream.device_name));
-}
-
-int failedBeforeStream(bitoscope_sink* sink, const bitoscope_usb_stream& stream, const std::string& reason) {
+int failAndStop(bitoscope_sink* sink, DeviceStop& stop, const std::string& reason) {
   bitoscope_fail_capture(sink, reason.c_str());
-  stopDevice(stream);
+  stop.callOnceAtEnd();
   return BITOSCOPE_ERROR;
 }
 
@@ -1019,6 +1050,7 @@ CppStream::CppStream(plugin::Sink& sink, const plugin::UsbStream& stream) : sink
   c_.raw_io = stream.rawIo ? 1 : 0;
   c_.wait_for_room = stream.waitForRoom ? 1 : 0;
   c_.keep_core_awake = stream.keepCoreAwake ? 1 : 0;
+  c_.stop_while_reading = stream.stopWhileReading ? 1 : 0;
   c_.preroll_samples = stream.prerollSamples;
   c_.lag_limit_bytes = stream.lagLimitBytes;
   c_.deliver = stream.deliver ? &CppStream::deliver : nullptr;
@@ -1047,17 +1079,8 @@ std::string CppStream::deviceName() const { return deviceNameOr(c_.device_name);
 
 int CppStream::stop(void* user) {
   auto* self = static_cast<CppStream*>(user);
-  std::string why;
-  try {
-    auto stopped = self->stream_.stop();
-    if (stopped) return BITOSCOPE_OK;
-    why = stopped.error();
-  } catch (const std::exception& e) {
-    why = std::format("stop threw: {}", e.what());
-  } catch (...) {
-    why = "stop threw";
-  }
-  plugin::log(LogLevel::warning, "{} stop failed: {}", self->deviceName(), why);
+  const auto stopped = self->stream_.stop();
+  if (!stopped) plugin::log(LogLevel::warning, "{} stop failed: {}", self->deviceName(), stopped.error());
   return BITOSCOPE_OK;
 }
 
@@ -1246,26 +1269,27 @@ uint64_t defaultSilenceLimitMs(uint64_t transferBytes, uint64_t rateMilliHz, uin
 
 int runUsbStream(bitoscope_sink* sink, const bitoscope_usb_stream& stream, UsbStreamTransports& transports) {
   if (sink == nullptr) return BITOSCOPE_ERROR;
+  DeviceStop stop(stream);
   try {
     if (refusedInStart(*sink)) return BITOSCOPE_ERROR;
     std::optional<plugin::CoreKeeper> coreKeeper;
     if (stream.keep_core_awake != 0) coreKeeper.emplace();
     auto settings = settingsFor(sinkStreamFacts(*sink), stream);
-    if (!settings) return failedBeforeStream(sink, stream, settings.error());
+    if (!settings) return failAndStop(sink, stop, settings.error());
     auto transport = transports.open(stream.device);
-    if (!transport) return failedBeforeStream(sink, stream, "bitoscope_stream_usb(): USB device cannot stream samples");
+    if (!transport) return failAndStop(sink, stop, "bitoscope_stream_usb(): USB device cannot stream samples");
     if (const auto limit = transport->memoryLimitBytes(); limit && settings->automaticTransfers) {
       settings->transfers = transferCountWithin(settings->transfers, settings->transferBytes, *limit);
     }
-    UsbStreamRun run(sink, *settings, transports, std::move(transport));
+    UsbStreamRun run(sink, *settings, stop, transports, std::move(transport));
     const SilenceWatchedByStream watched(*sink);
     const int answer = run.run();
-    if (answer != BITOSCOPE_DEVICE_GONE) stopDevice(stream);
+    if (answer != BITOSCOPE_DEVICE_GONE) stop.callOnceAtEnd();
     return answer;
   } catch (const std::exception& e) {
-    return failedBeforeStream(sink, stream, std::format("USB stream failed: {}", e.what()));
+    return failAndStop(sink, stop, std::format("USB stream failed: {}", e.what()));
   } catch (...) {
-    return failedBeforeStream(sink, stream, "USB stream failed");
+    return failAndStop(sink, stop, "USB stream failed");
   }
 }
 

@@ -32,7 +32,6 @@ DecodeError unknownMember(std::string_view what, uint16_t member) {
 }
 
 std::optional<DecodeError> read(w::StartCapture::Reader in, StartCapture& out) {
-  // WHY: Refuse an unknown acquisition mode on decode: running it as another mode would run the wrong capture.
   const auto mode = static_cast<uint16_t>(in.getMode());
   if (mode > static_cast<uint16_t>(AcquisitionMode::buffered)) {
     return DecodeError{DecodeErrorKind::unknownEnum,
@@ -80,6 +79,13 @@ std::expected<Bytes, std::string> encodeInfo(const LaAcquisitionInfo& info) {
         if (!preset.colorId.empty()) presets[i].setColorId(asText(preset.colorId));
       }
     }
+    if (!info.rateGroups.empty()) {
+      auto groups = root.initRateGroups(static_cast<unsigned>(info.rateGroups.size()));
+      for (unsigned i = 0; i < groups.size(); ++i) {
+        groups[i].setChannelMask(info.rateGroups[i].channelMask);
+        groups[i].setRateCeilingMilliHz(info.rateGroups[i].rateCeilingMilliHz);
+      }
+    }
   });
 }
 
@@ -123,6 +129,9 @@ std::expected<LaAcquisitionInfo, DecodeError> decodeInfo(std::span<const uint8_t
     for (w::ChannelPreset::Reader preset : root.getChannelPresets()) {
       out.channelPresets.push_back(
           ChannelPreset{preset.getChannel(), detail::toString(preset.getName()), detail::toString(preset.getColorId())});
+    }
+    for (w::RateGroup::Reader group : root.getRateGroups()) {
+      out.rateGroups.push_back(RateGroup{group.getChannelMask(), group.getRateCeilingMilliHz()});
     }
     if (out.numChannels == 0) return missing("la.acquisition info has no channels");
     return std::nullopt;

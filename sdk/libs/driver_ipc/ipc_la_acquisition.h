@@ -27,6 +27,12 @@ struct ChannelPreset {
   bool operator==(const ChannelPreset&) const = default;
 };
 
+struct RateGroup {
+  uint32_t channelMask = 0;
+  uint64_t rateCeilingMilliHz = 0;
+  bool operator==(const RateGroup&) const = default;
+};
+
 struct LaAcquisitionInfo {
   uint32_t numChannels = 0;
   std::vector<uint64_t> supportedSampleRatesMilliHz;
@@ -34,6 +40,7 @@ struct LaAcquisitionInfo {
   std::vector<uint64_t> rateCeilingsMilliHz{};
   uint64_t defaultSampleRateMilliHz = 0;
   std::vector<ChannelPreset> channelPresets{};
+  std::vector<RateGroup> rateGroups{};
   bool operator==(const LaAcquisitionInfo&) const = default;
 };
 

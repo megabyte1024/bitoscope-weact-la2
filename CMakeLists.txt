@@ -17,6 +17,10 @@ add_subdirectory(sdk)
 include(cmake/BitoscopeOwnTargetWarnings.cmake)
 include(cmake/BitoscopeUtf8CodePage.cmake)
 
+cmake_language(DEFER CALL bitoscope_enable_warnings_on_own_targets "${CMAKE_SOURCE_DIR}")
+cmake_language(DEFER CALL bitoscope_optimize_own_targets "${CMAKE_SOURCE_DIR}")
+cmake_language(DEFER CALL bitoscope_use_utf8_in_own_programs "${CMAKE_SOURCE_DIR}")
+
 function(weact_la2_compile_settings target)
   target_compile_features(${target} PUBLIC cxx_std_23)
   if(MSVC)
@@ -53,12 +57,6 @@ include(cmake/BitoscopeInstallPlugins.cmake)
 bitoscope_install_plugins("$<TARGET_FILE_DIR:weact_la2>" drivers weact_la2)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/private/CMakeLists.txt")
-  # WHY: Here, not in the subdirectory: ctest looks for its test file in the top build directory.
   enable_testing()
   add_subdirectory(private)
 endif()
-
-# WHY: Last, after every add_subdirectory: a target added below this line would get no warnings or optimization.
-bitoscope_enable_warnings_on_own_targets("${CMAKE_SOURCE_DIR}")
-bitoscope_optimize_own_targets("${CMAKE_SOURCE_DIR}")
-bitoscope_use_utf8_in_own_programs("${CMAKE_SOURCE_DIR}")

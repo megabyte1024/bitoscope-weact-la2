@@ -45,7 +45,6 @@ const DeclaredUsbId* declarationOf(const UsbDeviceRecord& record, std::span<cons
     if (!strings) {
       strings = readStrings ? readStrings(record) : std::unexpected(std::string("strings not read"));
     }
-    // WHY: Unreadable strings keep the device: its availability check then says busy or no permission.
     if (!strings->has_value() || reportsNoStrings(**strings) || stringsMatch(id, **strings)) return &id;
   }
   return nullptr;

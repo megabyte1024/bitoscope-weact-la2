@@ -30,7 +30,6 @@ void build(w::Bound::Builder out, const Bound& in) {
   if (const auto* value = std::get_if<int64_t>(&in)) {
     out.setValue(*value);
   } else {
-    // WHY: An UnknownMember decoded from a newer peer cannot be written back: it stays none.
     out.setNone();
   }
 }

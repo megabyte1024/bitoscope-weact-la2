@@ -20,7 +20,6 @@
 
 namespace bitoscope::plugin {
 
-// IMPLEMENT: Where a USB device was found: bitoscope_usb_location's fields.
 struct UsbLocation {
   uint16_t vendorId = 0;
   uint16_t productId = 0;
@@ -42,7 +41,6 @@ struct UsbNames {
 
 std::expected<UsbNames, DeviceFailure> usbNamesOf(const FoundDevice& device);
 
-// IMPLEMENT: The link speed of a USB device (BITOSCOPE_USB_SPEED_...).
 enum class UsbSpeed : int {
   unknown = BITOSCOPE_USB_SPEED_UNKNOWN,
   low = BITOSCOPE_USB_SPEED_LOW,
@@ -58,7 +56,6 @@ enum class UsbString : int {
   serialNumber = BITOSCOPE_USB_STRING_SERIAL_NUMBER,
 };
 
-// IMPLEMENT: A control transfer's setup: bit 7 of requestType set reads from the device.
 struct UsbSetup {
   uint8_t requestType = 0;
   uint8_t request = 0;
@@ -66,8 +63,6 @@ struct UsbSetup {
   uint16_t index = 0;
 };
 
-// IMPLEMENT: Why a transfer failed: status BITOSCOPE_USB_TIMEOUT, BITOSCOPE_USB_HALTED (the device answers STALL),
-// BITOSCOPE_DEVICE_GONE or BITOSCOPE_ERROR; the text names the cause; transferred: bytes that went through before it.
 struct UsbError {
   int status = BITOSCOPE_ERROR;
   std::string text;
@@ -149,6 +144,7 @@ struct UsbStream {
   std::function<std::expected<bool, std::string>(std::span<const uint8_t> bytes)> deliver;
   std::optional<UsbResend> resend;  // IMPLEMENT: optional, as bitoscope_usb_stream.resend
   bool keepCoreAwake = false;  // IMPLEMENT: optional, as bitoscope_usb_stream.keep_core_awake
+  bool stopWhileReading = false;  // IMPLEMENT: optional, as bitoscope_usb_stream.stop_while_reading
 };
 
 void streamUsb(Sink& sink, const UsbStream& stream);

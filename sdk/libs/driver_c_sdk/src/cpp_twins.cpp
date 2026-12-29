@@ -187,13 +187,8 @@ CProperties::CProperties(const std::vector<PropertyNode>& tree) {
     error_ = ok.error();
     return;
   }
-  // WHY: c_ points into entries_' strings and arrays: size entries_ once here and never grow it afterwards.
-  entries_.resize(collected.size());
-  c_.reserve(collected.size());
-  for (size_t i = 0; i < collected.size(); ++i) {
-    Entry& e = entries_[i];
-    e.source = collected[i].first;
-    e.group = std::move(collected[i].second);
+  for (auto& [source, group] : collected) {
+    Entry& e = entries_that_stay_in_place_.emplace_back(Entry{source, std::move(group), {}});
     c_.push_back(cProperty(*e.source, e.group, e.names));
   }
 }
@@ -202,6 +197,7 @@ CLogicAnalyzer::CLogicAnalyzer(const plugin::LogicAnalyzerInfo& info) : properti
   for (const plugin::ChannelPreset& p : info.channelPresets) {
     presets_.push_back({p.channel, p.name.c_str(), p.colorId.c_str()});
   }
+  for (const plugin::RateGroup& g : info.rateGroups) rate_groups_.push_back({g.channelMask, g.rateCeilingMilliHz});
   c_.num_channels = info.numChannels;
   c_.sample_rates_milli_hz = info.sampleRatesMilliHz.empty() ? nullptr : info.sampleRatesMilliHz.data();
   c_.num_sample_rates = info.sampleRatesMilliHz.size();
@@ -219,6 +215,8 @@ CLogicAnalyzer::CLogicAnalyzer(const plugin::LogicAnalyzerInfo& info) : properti
   c_.properties = properties_.data();
   c_.num_properties = properties_.size();
   c_.silence_limit_ms = info.silenceLimitMs;
+  c_.rate_groups = rate_groups_.empty() ? nullptr : rate_groups_.data();
+  c_.num_rate_groups = rate_groups_.size();
 }
 
 CSignalGenerator::CSignalGenerator(const plugin::SignalGeneratorInfo& info) : properties_(info.properties) {

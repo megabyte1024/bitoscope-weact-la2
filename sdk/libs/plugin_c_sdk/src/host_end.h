@@ -14,7 +14,7 @@ namespace bitoscope::plugin_c_sdk {
 inline constexpr std::chrono::milliseconds kEndLimit{4500};
 
 void endThisProcess() noexcept;
-void endThisProcessWith(int exit) noexcept;
+void endThisProcessWithoutCleanup(int exit) noexcept;
 
 #if defined(_WIN32)
 using HostPipe = void*;

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 
 function(bitoscope_install_plugins output_dir destination)
-  # WHY: Never install output folder: it keeps programs of plugins removed or renamed since it was made.
   if(ARGN)
     install(TARGETS ${ARGN} RUNTIME DESTINATION ${destination})
     if(WIN32)

@@ -17,7 +17,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// WHY: windows.h first: cfgmgr32.h and the GUID headers need its types.
 #include <cfgmgr32.h>
 #include <initguid.h>
 #include <usbiodef.h>
@@ -54,16 +53,18 @@ class WindowsUsbChangeSource final : public DeviceChangeSource {
   }
 
   void stop() override {
-    // WHY: CM_Unregister_Notification waits for a running callback, so it must never be called from one (deadlock).
-    if (handle_ != nullptr) {
-      CM_Unregister_Notification(handle_);
-      handle_ = nullptr;
-    }
+    unregisterAndWaitForCallbackThatLocksMutex();
     std::lock_guard lock(mutex_);
     changed_ = nullptr;
   }
 
  private:
+  void unregisterAndWaitForCallbackThatLocksMutex() {
+    if (handle_ == nullptr) return;
+    CM_Unregister_Notification(handle_);
+    handle_ = nullptr;
+  }
+
   static DWORD CALLBACK callback(HCMNOTIFICATION, PVOID context, CM_NOTIFY_ACTION action,
                                  PCM_NOTIFY_EVENT_DATA data, DWORD) {
     if (action != CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL && action != CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) {
@@ -103,8 +104,6 @@ std::unique_ptr<DeviceChangeSource> makeSystemDeviceChangeSource() {
 }
 
 #elif defined(__linux__)
-
-// WHY: Read the kernel's own uevent broadcast (multicast group 1), not udev's monitor socket: needs no libudev.
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -177,7 +176,6 @@ class LinuxUsbChangeSource final : public DeviceChangeSource {
   }
 
  private:
-  // WHY: `changed` and `failed` are taken under the lock each time, as stop() clears them.
   void run() {
     readUevents(
         socket_fd_, stop_pipe_[0], ids_,
@@ -199,7 +197,7 @@ class LinuxUsbChangeSource final : public DeviceChangeSource {
         });
   }
 
-  std::vector<UsbId> ids_;  // WHY: set once in start(), read only by run(): safe without a lock
+  std::vector<UsbId> ids_;
   std::mutex mutex_;
   std::function<void()> changed_;
   std::function<void(std::string_view why)> failed_;

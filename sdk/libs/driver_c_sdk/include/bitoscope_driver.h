@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// WHY: Use a sink from ONE thread at a time, the capture thread or one it joins; bitoscope_stopping() from any.
 #ifndef BITOSCOPE_DRIVER_H
 #define BITOSCOPE_DRIVER_H
 
@@ -201,20 +200,26 @@ typedef struct bitoscope_sink bitoscope_sink;
  *                            bits and bytes after them are not read.
  *   BITOSCOPE_CHANNEL_MAJOR  rounds of 8 samples; in each, one byte for each channel your bytes carry, in mask
  *                            order, holding 8 consecutive samples of that channel, the first in bit 0; bytes
- *                            after them are not read. */
+ *                            after them are not read.
+ *   BITOSCOPE_PACKED_SAMPLES 4 channels, two samples in one byte, the earlier one in bits 0 to 3; in each, the
+ *                            channels your bytes carry in mask order, the lowest first. 8 samples are a round of 4
+ *                            bytes.
+ * A write takes whole rounds: the samples after its last one in the same round are not read, and the next write
+ * begins a new round. */
 #define BITOSCOPE_SAMPLE_MAJOR 0
 #define BITOSCOPE_CHANNEL_MAJOR 1
+#define BITOSCOPE_PACKED_SAMPLES 2
 
 /* IMPLEMENT: The bytes your device sends: write them as they come, and the SDK keeps the capture's channels, in
  * mask order (the lowest captured channel becomes channel 0). Start from all zeros: sample-major, every channel,
  * as few bytes as they take. */
 typedef struct bitoscope_device_bytes {
-  int layout; /* IMPLEMENT: BITOSCOPE_SAMPLE_MAJOR or BITOSCOPE_CHANNEL_MAJOR */
+  int layout; /* IMPLEMENT: BITOSCOPE_SAMPLE_MAJOR, BITOSCOPE_CHANNEL_MAJOR or BITOSCOPE_PACKED_SAMPLES */
   /* IMPLEMENT: The channels the bytes carry: those of the capture's channel_mask and any others. 0: every channel
    * of your logic analyzer. */
   uint32_t channel_mask;
   /* IMPLEMENT: Bytes from one sample to the next (sample-major) or from one round to the next (channel-major).
-   * 0: as few as the channels take, (n + 7) / 8 a sample or n a round for n channels. */
+   * 0: as few as the channels take, (n + 7) / 8 a sample or n a round for n channels. Packed samples have no gap: 0. */
   uint32_t stride_bytes;
 } bitoscope_device_bytes;
 
@@ -276,7 +281,7 @@ typedef struct bitoscope_property_value {
 
 /* IMPLEMENT: What the host asked for. The SDK has checked it against your bitoscope_logic_analyzer: the mask
  * has no channel above your logic analyzer's num_channels - 1, the rate is one you listed, and it is not
- * above your rate ceiling for this many channels. */
+ * above your rate ceiling for this many channels or for these channels. */
 typedef struct bitoscope_capture {
   uint64_t sample_rate_milli_hz; /* IMPLEMENT: 1 MHz is 1000000000 */
   uint32_t channel_mask;         /* IMPLEMENT: bit c set: channel c is captured */
@@ -301,7 +306,8 @@ uint32_t bitoscope_property_enum_index(const bitoscope_capture* capture, const c
  * that is the only way to fail a capture. Returning before a write answered BITOSCOPE_CAPTURE_OVER fails the
  * capture too, and the SDK says so. Before its first write it may describe this capture's bytes with
  * bitoscope_set_device_bytes(), when only the device's first data tells them. Runs on a capture thread of the
- * SDK's, one capture at a time. `session` is what open gave. */
+ * SDK's, one capture at a time. Use `sink` from one thread at a time, this one or one that this function joins; only
+ * bitoscope_stopping() may be asked from any thread. `session` is what open gave. */
 typedef void (*bitoscope_capture_fn)(void* session, const bitoscope_capture* capture, bitoscope_sink* sink);
 
 /* IMPLEMENT: Optional: prepares a START before the capture begins, on the SDK's main thread, within
@@ -310,8 +316,8 @@ typedef void (*bitoscope_capture_fn)(void* session, const bitoscope_capture* cap
  * with bitoscope_reply_message(reply, ...). Here bitoscope_set_device_bytes() may describe this capture's bytes in
  * place of your analyzer's device_bytes; bitoscope_max_chunk_samples(), bitoscope_sample_bytes() and
  * bitoscope_ring_fill() work too. Writing samples does not: that is the capture function's. After it the
- * SDK refuses a START whose ring slot cannot hold one sample, or one round in BITOSCOPE_CHANNEL_MAJOR, of
- * the captured channels. */
+ * SDK refuses a START whose ring slot cannot hold one sample of the captured channels, or one round where the
+ * layout has rounds. */
 typedef int (*bitoscope_prepare_fn)(void* session, const bitoscope_capture* capture, bitoscope_sink* sink,
                                     bitoscope_reply* reply);
 
@@ -340,6 +346,12 @@ typedef struct bitoscope_channel_preset {
   const char* name;     /* IMPLEMENT: NULL or "": none */
   const char* color_id; /* IMPLEMENT: one of the host's 32 channel colours, "color-1" to "color-32"; NULL or "": none */
 } bitoscope_channel_preset;
+
+/* IMPLEMENT: A group of channels and the highest rate of a capture that stays within it. Passed as arrays. */
+typedef struct bitoscope_rate_group {
+  uint32_t channel_mask;          /* IMPLEMENT: bit c set: channel c is in the group */
+  uint64_t rate_ceiling_milli_hz; /* IMPLEMENT: at least your lowest listed rate */
+} bitoscope_rate_group;
 
 /* IMPLEMENT: Fill this in (start from all zeros) and pass it to bitoscope_add_logic_analyzer(). The SDK copies
  * it, so it can live on the stack. */
@@ -375,6 +387,13 @@ typedef struct bitoscope_logic_analyzer {
    * from the stream's start. 0: none, and while bitoscope_stream_usb() streams 3 transfer periods, at least 1 s;
    * BITOSCOPE_NO_SILENCE_LIMIT: never. */
   uint32_t silence_limit_ms;
+  /* IMPLEMENT: For a device whose highest rate depends on WHICH channels are captured, not only on how many, such as
+   * 1.4 GHz on channels 0 to 3, 800 MHz on 0 to 7 and 200 MHz on 0 to 31. The ceiling of a capture is the highest one
+   * among the groups that hold all its channels; with rate_ceilings_milli_hz too, the lower of both counts. A START
+   * above it is refused before your prepare function. One group holds every channel, and no two hold the same
+   * channels. NULL and 0: it does not matter which channels are captured. */
+  const bitoscope_rate_group* rate_groups;
+  size_t num_rate_groups;
 } bitoscope_logic_analyzer;
 
 /* IMPLEMENT: A silence_limit_ms that is never reached. */

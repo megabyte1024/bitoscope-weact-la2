@@ -74,7 +74,6 @@ std::expected<SharedMapping, std::string> SharedMapping::open(std::string_view n
     }
     return std::unexpected(std::format("cannot open ring \"{}\": {}", name, systemMessage(error)));
   }
-  // WHY: Size comes from the view: Windows has no documented call for a section's size, VirtualQuery gives it.
   void* view = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
   if (view == nullptr) {
     const DWORD error = GetLastError();
@@ -97,7 +96,6 @@ void SharedMapping::Unmap::operator()(uint8_t* base) const noexcept {
   CloseHandle(section);
 }
 
-// WHY: Windows removes a name with the last handle to its object: nothing is left behind by a process that ends.
 void SharedMapping::unlink([[maybe_unused]] std::string_view name) noexcept {}
 
 void WakeObject::unlink([[maybe_unused]] std::string_view name) noexcept {}
